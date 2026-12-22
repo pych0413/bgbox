@@ -40,6 +40,11 @@
 //   state.hostActions / hostCtl.hostAction(i, label)   the game's own host buttons (engine.hostActions)
 //   state.waiting               host: the engine's focus names some seat (or an eyes-closed step) right now
 //   connLog()                   the last ~40 connection events as `<UTC ISO> text` lines (⚙️ 連線記錄); no tokens
+//   hostCtl.restart() / endGame()   🔁 重新開始 / 🏠 結束遊戲，返大廳 mid-game → { ok, message, lobby? }; the speech
+//                               stops first. Every phone follows the room: a new state.room.gameNo while still
+//                               playing = a fresh deal (the last deal's views, pictures and speech are dropped at once),
+//                               and the guests get the room's notice (房主重新開始咗 / 房主結束咗遊戲) as a toast — a
+//                               guest that was away (locked) gets the same words from its next welcome instead
 //
 // Liveness (iOS locks phones and suspends pages; a dead DataChannel often never says 'close'):
 //   client  a seated device pings every PING_MS while in a room — every reply (and every other message) is
@@ -54,7 +59,7 @@
 
 import { HostTransport, ClientTransport, PROTOCOL } from './transport.js?v=1';
 import { hasPeer } from './net.js?v=1';
-import { Room } from './room.js?v=1';
+import { Room, RESTARTED_NOTICE, ENDED_NOTICE } from './room.js?v=1';
 import { createBag } from './bag.js?v=1';
 import { applyInkBatch, emptyInk, normalizeInk } from './session.js?v=1';
 import { cryptoRng } from './engine-kit.js?v=1';
@@ -76,7 +81,7 @@ const NO_PEER = '多部手機玩要上網 — 連線元件載入唔到。冇網�
 
 function emptyRoom() {
   return {
-    phase: 'lobby', players: [], gameId: null, config: {}, configSummary: [],
+    phase: 'lobby', gameNo: 0, players: [], gameId: null, config: {}, configSummary: [],
     configValid: { ok: false, message: '未揀遊戲', warnings: [] },
     scoreboard: {}, history: [], narration: { mode: 'voice' }, paused: false,
     stalled: [], idle: [], lastResult: null, loading: null,
@@ -390,9 +395,27 @@ export function createApp(opts = {}) {
 
   function applyRoom(r) {
     const wasPlaying = state.room.phase === 'playing';
+    const lastGame = state.room.gameNo;
     state.room = { ...emptyRoom(), ...r };
+    const playing = state.room.phase === 'playing';
+    // 🔁 重新開始: still playing, but a new game (room view `gameNo`). The last deal's views go at once — the new ones
+    // follow in the next message — so no screen ever shows (or acts on) the old deal under the new game's number
+    const restarted = wasPlaying && playing && state.room.gameNo !== lastGame;
+    if (restarted) {
+      state.views = {};
+      state.table = null;
+      state.focus = null;
+      state.canInk = [];
+      state.cue = null;
+      state.hostActions = [];
+      state.waiting = false;
+    }
+    // a guest's phone never narrates, but whatever it was saying belonged to the game that just stopped
+    if (wasPlaying && (!playing || restarted) && state.mode === 'client') {
+      try { narrator?.cancel?.(); } catch { /* narrator is optional garnish */ }
+    }
     // a new game began: the last one's souvenir pictures are history (its blank inkSync came first)
-    if (state.room.phase === 'playing' && !wasPlaying && state.pictures.length) state.pictures = [];
+    if (playing && (!wasPlaying || restarted) && state.pictures.length) state.pictures = [];
     const mode = state.room.narration?.mode ?? 'voice';
     if (state.narration.mode !== mode) setNarration({ mode });
     if (isHostish()) {
@@ -422,9 +445,14 @@ export function createApp(opts = {}) {
     const seats = Array.isArray(msg.seats) ? msg.seats : [];
     state.mySeats = seats.map((s) => s.id);
     ensureActive();
+    const was = { phase: state.room.phase, gameNo: state.room.gameNo };
     applyRoom(msg.room);
     applyViews(msg.views, { fresh: true });
     if (state.mode === 'client') {
+      // back after being away (locked, out of range) while the host restarted or ended the game: the room's own notice
+      // went to the phones that were there — this one hears it now, once
+      if (was.phase === 'playing' && state.room.phase === 'playing' && state.room.gameNo !== was.gameNo) emit('notice', RESTARTED_NOTICE);
+      else if (was.phase === 'playing' && state.room.phase === 'lobby') emit('notice', ENDED_NOTICE);
       seatRecs = seats.map((s) => ({ id: s.id, name: s.name, token: s.token }));
       store.set(`bgb:seats:${state.code}`, seatRecs);
       store.set('bgb:resume', { mode: 'client', code: state.code, savedAt: now(), gameId: state.room.gameId ?? null, phase: state.room.phase });
@@ -1186,6 +1214,24 @@ export function createApp(opts = {}) {
       return room.next();
     },
     autoAct(pid) { return isHostish() ? room.autoAct(pid) : false; },
+    /**
+     * 🔁 重新開始 (⋯ while playing; = 再玩一局 on the results screen) → { ok, message, lobby? }: the same game, settings
+     * and table, a fresh deal; the game cut short scores nothing. `lobby: true` = the table no longer fits the game,
+     * so the room went to the lobby instead (`message` says why). The tap may start the new game's first line (iOS).
+     */
+    restart() {
+      narrator?.prime?.();
+      if (!isHostish()) return NOT_HOST;
+      narrationStop();            // the old line, and its pending cueDone, must not reach the new deal
+      room.onePhoneNarration();   // U1 (§7.1)
+      return room.restart();
+    },
+    /** 🏠 結束遊戲，返大廳 (⋯ while playing) → { ok, message }: the game stops where it is, nothing scored. */
+    endGame() {
+      if (!isHostish()) return NOT_HOST;
+      narrationStop();
+      return room.toLobby();
+    },
     /** One of the game's own host buttons (state.hostActions[k]): pass its `i` and `label`. */
     hostAction(i, label) { return isHostish() ? room.hostAction(i, label) : false; },
     /** `@void-round`: engines that support it discard the current round (a phone died); others ignore it → false. */

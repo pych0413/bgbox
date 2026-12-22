@@ -13,7 +13,9 @@ import { dirname, join } from 'node:path';
 import { test, assert, makePlayers, HOST, ACT, Sim } from './lib.mjs';
 import { mulberry32, rint, clone, needsEyesClosed, wantsNightAmbient } from '../js/core/engine-kit.js';
 import { Session, emptyInk, applyInkBatch, normalizeInk } from '../js/core/session.js?v=1';
-import { Room, PALETTE, LOBBY_GRACE_MS, TIMER_LINGER_MS, GROUP_KEY, filterFocus } from '../js/core/room.js?v=1';
+import {
+  Room, PALETTE, LOBBY_GRACE_MS, TIMER_LINGER_MS, GROUP_KEY, filterFocus, RESTARTED_NOTICE, ENDED_NOTICE, MISFIT_NOTICE,
+} from '../js/core/room.js?v=1';
 import { createBag } from '../js/core/bag.js?v=1';
 import { createApp, compareBuilds } from '../js/core/client.js?v=1';
 import { PROTOCOL, packMessage, makeUnpacker, CHUNK_SIZE, CHUNK_OVER } from '../js/core/transport.js?v=1';
@@ -923,6 +925,230 @@ test('room: a game that no longer fits drops back to the lobby with the reason',
   assert.equal(go.ok, true, go.message);
 });
 
+// ---------- 🔁 重新開始 / 🏠 結束遊戲 mid-game (real play: 「可以有重開/退出遊戲功能」) ----------
+
+const nothingScored = (sb) => Object.values(sb).every((x) => x.played === 0 && x.wins === 0 && x.points === 0);
+
+test('room: 🔁 restart mid-game — a fresh deal with the same settings, nothing scored, timers / stalls / pause gone, guests told after the new state', async () => {
+  const { room, clock, sent } = await lobby3();
+  room.setConfig({ pickMs: 600_000, rounds: 7 });
+  assert.equal(room.start().ok, true);
+  const cfg = clone(room.config);
+  assert.equal(roomOf(sent, 'dev_a').gameNo, 1, 'the room view counts the games begun');
+  assert.equal(pick(room, 'dev_a', 'p2', 2), true);
+  const tapRev = lastTo(sent, 'dev_a', 'views').rev;          // what 阿花's phone last saw of this deal
+  assert.equal(room.timerStart(120_000, '傾偈'), true);
+  room.peerClosed('peer_b');                                   // 阿強's phone dies: the table waits on him
+  clock.advance(46_000);
+  assert.deepEqual(roomOf(sent, 'dev_host').stalled.map((s) => s.pid), ['p3']);
+  const old = room.session;
+  const mark = sent.length;
+
+  const r = room.restart();
+  assert.equal(r.ok, true, r.message);
+  assert.equal(room.phase, 'playing');
+  assert.notEqual(room.session, old, 'a new session');
+  assert.equal(old.stopped, true, 'the old one is stopped: none of its deadlines or cues can fire');
+  assert.deepEqual(room.config, cfg, 'the same settings');
+  assert.deepEqual(room.session.config, cfg);
+  assert.deepEqual(room.session.state.picks, {}, 'a fresh deal: nobody has picked yet');
+  const view = roomOf(sent, 'dev_host');
+  assert.equal(view.gameNo, 2, 'a new game number while still playing = a fresh deal');
+  assert.equal(view.timer, null, 'the table timer went with the game');
+  assert.deepEqual(view.stalled, [], 'the stall clock starts afresh');
+  assert.deepEqual(view.idle, []);
+  assert.equal(view.clockHeld, false);
+  assert.ok(nothingScored(view.scoreboard), 'nothing scored');
+  assert.deepEqual(view.history, [], 'no history line for a game cut short');
+  assert.equal(view.lastResult, null);
+  assert.equal(lastTo(sent, 'dev_a', 'views').bySeat.p2.myPick, null);
+
+  // every other phone is told — after the new room view, so the toast lands on the new screen
+  const toA = sent.slice(mark).filter((x) => x.deviceId === 'dev_a').map((x) => x.msg);
+  assert.ok(toA.findIndex((m) => m.t === 'room') < toA.findIndex((m) => m.t === 'notice'));
+  assert.equal(lastTo(sent, 'dev_a', 'notice').text, RESTARTED_NOTICE);
+  assert.equal(msgsTo(sent, 'dev_host', 'notice').length, 0, 'the host\'s own phone says its own words');
+  assert.equal(msgsTo(sent, 'dev_b', 'notice').length, 0, 'a phone that is away hears nothing (its resync brings the new deal)');
+
+  // a tap 阿花 made on the last deal's screen reaches the host after the restart: refused, the new deal untouched
+  room.receive('peer_a', { t: 'act', pid: 'p2', action: { type: 'pick', n: 3 }, rev: tapRev, id: 7 });
+  assert.deepEqual(lastTo(sent, 'dev_a', 'ack'), { t: 'ack', id: 7, ok: false });
+  assert.deepEqual(room.session.state.picks, {});
+  room.receive('peer_a', { t: 'act', pid: 'p2', action: { type: 'pick', n: 3 }, rev: lastTo(sent, 'dev_a', 'views').rev, id: 8 });
+  assert.deepEqual(lastTo(sent, 'dev_a', 'ack'), { t: 'ack', id: 8, ok: true }, 'a tap on the new deal goes through');
+
+  // paused (the panic button, with the table timer held): 🔁 deals a running game, nothing held
+  assert.equal(room.timerStart(60_000), true);
+  assert.equal(room.pause(), true);
+  assert.equal(room.restart().ok, true);
+  assert.equal(roomOf(sent, 'dev_host').paused, false);
+  assert.equal(roomOf(sent, 'dev_host').timer, null);
+  assert.equal(roomOf(sent, 'dev_host').gameNo, 3);
+  clock.advance(200_000);
+  assert.equal(roomOf(sent, 'dev_host').timer, null, 'the cleared timer never rings');
+
+  // the game that is finished is the only one scored; 🔁 on the results screen is 再玩一局 (nobody is told)
+  pick(room, 'dev_host', 'p1', 1); pick(room, 'dev_a', 'p2', 3);
+  assert.equal(room.autoAct('p3'), true);
+  clock.advance(1500);
+  assert.equal(room.phase, 'results');
+  assert.deepEqual(Object.values(roomOf(sent, 'dev_host').scoreboard).map((x) => x.played), [1, 1, 1]);
+  assert.equal(roomOf(sent, 'dev_host').history.length, 1);
+  const told = msgsTo(sent, 'dev_a', 'notice').length;
+  assert.equal(room.restart().ok, true);
+  assert.equal(room.phase, 'playing');
+  assert.equal(roomOf(sent, 'dev_host').gameNo, 4);
+  assert.equal(msgsTo(sent, 'dev_a', 'notice').length, told);
+  assert.equal(roomOf(sent, 'dev_host').history.length, 1);
+});
+
+test('room: 🏠 toLobby mid-game — the lobby, nothing scored, the table timer gone, guests told; 換遊戲 after a game tells nobody', async () => {
+  const { room, clock, sent } = await started3();
+  pick(room, 'dev_a', 'p2', 2);
+  assert.equal(room.timerStart(60_000), true);
+  const old = room.session;
+  assert.deepEqual(room.toLobby(), { ok: true, message: '' });
+  assert.equal(room.phase, 'lobby');
+  assert.equal(room.session, null);
+  assert.equal(old.stopped, true);
+  const view = roomOf(sent, 'dev_a');
+  assert.equal(view.phase, 'lobby');
+  assert.equal(view.gameId, 'fake', 'the game stays selected');
+  assert.equal(view.timer, null);
+  assert.ok(nothingScored(view.scoreboard));
+  assert.deepEqual(view.history, []);
+  assert.equal(lastTo(sent, 'dev_a', 'notice').text, ENDED_NOTICE);
+  assert.equal(lastTo(sent, 'dev_b', 'notice').text, ENDED_NOTICE);
+  assert.equal(msgsTo(sent, 'dev_host', 'notice').length, 0);
+  clock.advance(120_000);                                      // nothing of the stopped game fires
+  assert.equal(room.phase, 'lobby');
+  assert.equal(room.restart().ok, false, 'nothing to restart in the lobby');
+
+  // a normal 換遊戲 from the results tells nobody (the table saw the game end), and the table timer runs on (T1)
+  assert.equal(room.start().ok, true);
+  pick(room, 'dev_a', 'p2', 1); pick(room, 'dev_b', 'p3', 1); pick(room, 'dev_host', 'p1', 1);
+  clock.advance(1500);
+  assert.equal(room.phase, 'results');
+  const told = msgsTo(sent, 'dev_a', 'notice').length;
+  assert.equal(room.timerStart(60_000), true);
+  assert.equal(room.toLobby().ok, true);
+  assert.equal(msgsTo(sent, 'dev_a', 'notice').length, told);
+  assert.ok(roomOf(sent, 'dev_host').timer, 'between games the table timer keeps running');
+});
+
+test('room: 🔁 restart seats the spectators (untouched settings follow); a table that no longer fits lands in the lobby with the reason', async () => {
+  const { room, sent } = await started3();
+  hello(room, 'peer_d', 'dev_d', '阿D');                       // joins mid-game: a spectator
+  assert.equal(room.restart().ok, true);
+  assert.equal(room.session.state.players.length, 4, 'the spectator plays the new deal');
+  assert.deepEqual(roomOf(sent, 'dev_host').config, { pickMs: 30_000, rounds: 4 }, 'untouched settings follow the new head-count');
+  for (const [i, n] of ['阿E', '阿F'].entries()) hello(room, `peer_x${i}`, `dev_x${i}`, n);
+  const r = room.restart();                                    // 6 players, the game takes 2–5
+  assert.equal(r.ok, false);
+  assert.equal(r.lobby, true);
+  assert.match(r.message, /^返咗大廳：最多 5 個人/);
+  assert.equal(room.phase, 'lobby');
+  assert.equal(room.session, null);
+  assert.equal(lastTo(sent, 'dev_a', 'notice').text, MISFIT_NOTICE);
+  assert.equal(lastTo(sent, 'dev_x0', 'notice').text, MISFIT_NOTICE);
+});
+
+test('room: gameNo survives a host refresh (snapshot / restore), so no phone takes the same game for a new one', async () => {
+  const { room, deps } = await started3();
+  assert.equal(room.restart().ok, true);
+  const back = await Room.restore(room.snapshot(), deps);
+  assert.equal(back.gameNo, 2);
+  assert.equal(back.phase, 'playing');
+  back.dispose();
+  room.dispose();
+});
+
+/** Random legal play through the Room on the host device (Sim.runRandom's moves): `steps` moves, or to the end. */
+function playRoom(room, clock, rng, { steps = Infinity, guard = 30_000 } = {}) {
+  let moved = 0;
+  for (let i = 0; i < guard && room.phase === 'playing' && moved < steps; i++) {
+    const s = room.session;
+    const movers = s.players.map((p) => p.id).filter((id) => s.legal(id).length);
+    const cue = s.cue();
+    if (movers.length && rng() < 0.85) {
+      const pid = movers[Math.floor(rng() * movers.length)];
+      const opts = s.legal(pid);
+      if (room.act('dev_host', pid, opts[Math.floor(rng() * opts.length)])) moved++;
+    } else if (cue && room.cueDone(cue.id)) {
+      moved++;
+    } else if (s.deadline() !== null) {
+      clock.advance(Math.max(1, s.deadline() - clock.now() + 1));
+      moved++;
+    } else if (movers.length && room.act('dev_host', movers[0], s.legal(movers[0])[0])) {
+      moved++;
+    } else if (room.next()) {
+      moved++;
+    } else {
+      clock.advance(5000);
+    }
+  }
+  return moved;
+}
+
+test('room: every registered game, one phone — 🔁 restart mid-game deals afresh (same settings, nothing scored), 🏠 mid-game goes to the lobby, 🔁 from the results still deals', async () => {
+  const names = ['阿一', '阿二', '阿三', '阿四', '阿五', '阿六', '阿七', '阿八'];
+  for (const entry of GAMES) {
+    const game = await import(pathToFileURL(join(here, '..', 'js', 'games', entry.id, 'game.js')).href);
+    const [min, max] = game.meta.players;
+    const n = Math.max(min, Math.min(max, 5));
+    const clock = new FakeClock();
+    const room = new Room({
+      code: null, hostDeviceId: 'dev_host', names: names.slice(0, n), now: clock.now, rng: mulberry32(7), timers: clock,
+      bag: createBag({ storage: new Map(), rng: mulberry32(5) }), loadGame: async () => game,
+      send: () => {}, narrationMode: 'silent',
+    });
+    const id = entry.id;
+    const sel = await room.selectGame(id);
+    assert.equal(sel.ok, true, `${id}: ${sel.message}`);
+    const go = room.start();
+    assert.equal(go.ok, true, `${id}: ${go.message}`);
+    const rng = mulberry32(3);
+    playRoom(room, clock, rng, { steps: 3 });
+    assert.equal(room.phase, 'playing', `${id}: still playing after a few moves`);
+
+    const cfg = clone(room.config);
+    const old = room.session;
+    const r = room.restart();
+    assert.equal(r.ok, true, `${id}: ${r.message}`);
+    assert.equal(room.phase, 'playing', id);
+    assert.notEqual(room.session, old, `${id}: a fresh session`);
+    assert.equal(old.stopped, true, id);
+    assert.equal(room.session.paused, false, id);
+    assert.deepEqual(room.config, cfg, `${id}: the same settings`);
+    assert.deepEqual(room.session.config, cfg, id);
+    assert.equal(room.gameNo, 2, id);
+    assert.ok(nothingScored(room.scoreboard), `${id}: nothing scored`);
+    assert.deepEqual(room.history, [], id);
+    assert.equal(room.lastResult, null, id);
+
+    playRoom(room, clock, rng, { steps: 3 });
+    assert.equal(room.phase, 'playing', id);
+    assert.equal(room.toLobby().ok, true, id);
+    assert.equal(room.phase, 'lobby', id);
+    assert.equal(room.session, null, id);
+    assert.equal(room.gameId, id, `${id}: the game stays selected`);
+    assert.ok(nothingScored(room.scoreboard), id);
+    assert.deepEqual(room.history, [], id);
+
+    const again = room.start();
+    assert.equal(again.ok, true, `${id}: ${again.message}`);
+    playRoom(room, clock, rng);
+    assert.equal(room.phase, 'results', `${id}: a random game reaches its result`);
+    assert.equal(room.history.length, 1, id);
+    const next = room.restart();                               // 🔁 on the results screen = 再玩一局
+    assert.equal(next.ok, true, `${id}: ${next.message}`);
+    assert.equal(room.phase, 'playing', id);
+    assert.equal(room.gameNo, 4, id);
+    assert.equal(room.history.length, 1, id);
+    room.dispose();
+  }
+});
+
 test('room: config follows the head-count until the host edits it; the picker can survive bad games', async () => {
   const { room, sent } = setup();
   hello(room, 'peer_a', 'dev_a', '阿花');
@@ -1449,6 +1675,119 @@ test('app: local mode runs a whole game on one device, no network', async () => 
   await settle();
   assert.ok(changes.includes('results'));
   assert.equal(app.hostCtl.autoAct('p1'), false);
+});
+
+test('app: 🔁 hostCtl.restart mid-game — every phone follows into a fresh deal, guests get the toast, the last deal\'s pictures and speech go; 🏠 endGame → the lobby', async () => {
+  const nar = fakeNarrator();
+  const f = appFixture({ narrator: nar });
+  const host = f.host;
+  const code = await host.host({ names: ['阿明'] });
+  const guestNar = fakeNarrator();
+  const a = createApp({ ...f.common, narrator: guestNar, storage: new Map() });
+  await a.join(code, { names: ['阿花'] });
+  const b = f.client();
+  await b.join(code, { names: ['阿強'] });
+  await settle();
+  const notes = [];
+  a.on('notice', (text) => notes.push(text));
+  await host.lobby.selectGame('fake');
+  host.lobby.start();
+  await settle();
+  assert.equal(a.state.room.gameNo, 1);
+  // 阿花 is the artist: a picture, a new page (the first one is kept for the keepsake), a stroke on that
+  a.ink('p2', { stroke: 's1', pts: [[10, 10], [20, 20]], end: true });
+  assert.equal(await a.act('p2', { type: 'newpic' }), true);
+  a.ink('p2', { stroke: 's2', pts: [[30, 30]], end: true });
+  await settle();
+  assert.equal(a.state.pictures.length, 1);
+  // everybody picks: the host's narrator starts 揭曉
+  a.act('p2', { type: 'pick', n: 2 }); b.act('p3', { type: 'pick', n: 3 }); host.act('p1', { type: 'pick', n: 1 });
+  await settle();
+  assert.equal(host.state.narration.status, 'speaking');
+  const cut = nar.cancelled;
+  const guestCut = guestNar.cancelled;
+
+  assert.equal(a.hostCtl.restart().ok, false, 'host only');
+  assert.equal(a.hostCtl.endGame().ok, false, 'host only');
+  const primed = nar.primed;
+  const r = host.hostCtl.restart();
+  assert.equal(r.ok, true, r.message);
+  assert.ok(nar.primed > primed, 'primed inside the tap: the new game may start talking');
+  assert.ok(nar.cancelled > cut, 'the line being spoken stops');
+  assert.equal(host.state.narration.status, 'idle');
+  await settle();
+  for (const app of [host, a, b]) {
+    assert.equal(app.state.room.phase, 'playing');
+    assert.equal(app.state.room.gameNo, 2, 'every phone follows into the new game');
+  }
+  assert.equal(a.state.views.p2.phase, 'pick');
+  assert.equal(a.state.views.p2.myPick, null, 'the guest is on the new deal');
+  assert.deepEqual(a.state.focus, { pids: ['p2'], anonymous: '輪到你' });
+  assert.deepEqual(a.state.pictures, [], 'the game cut short leaves no keepsake');
+  assert.deepEqual(a.keepsake(), []);
+  assert.deepEqual(notes, [RESTARTED_NOTICE], 'the guest gets one toast');
+  assert.ok(guestNar.cancelled > guestCut, 'whatever a guest phone was saying stops too');
+  f.clock.advance(5000);                                     // the old line's cueDone never reaches the new deal
+  await settle();
+  assert.equal(host._room.session.state.phase, 'pick');
+
+  // 阿強's phone was locked (its channel gone) while the host restarted again: it hears it once it is back
+  const bNotes = [];
+  b.on('notice', (text) => bNotes.push(text));
+  f.loop.clients[1].drop();
+  await settle();
+  assert.equal(host.hostCtl.restart().ok, true);
+  await settle();
+  assert.deepEqual(bNotes, [], 'nothing reaches a phone that is away');
+  assert.equal(b.state.room.gameNo, 2);
+  f.loop.clients[1].redial();
+  await settle();
+  assert.equal(b.state.room.gameNo, 3);
+  assert.equal(b.state.views.p3.myPick, null);
+  assert.deepEqual(bNotes, [RESTARTED_NOTICE], 'told once it is back');
+  b.resync();
+  await settle();
+  assert.deepEqual(bNotes, [RESTARTED_NOTICE], 'a later resync of the same game says nothing');
+  assert.deepEqual(notes, [RESTARTED_NOTICE, RESTARTED_NOTICE]);
+
+  // 🏠
+  assert.deepEqual(host.hostCtl.endGame(), { ok: true, message: '' });
+  await settle();
+  for (const app of [host, a, b]) assert.equal(app.state.room.phase, 'lobby');
+  assert.deepEqual(a.state.views, {});
+  assert.deepEqual(notes, [RESTARTED_NOTICE, RESTARTED_NOTICE, ENDED_NOTICE]);
+  assert.deepEqual(bNotes, [RESTARTED_NOTICE, ENDED_NOTICE]);
+  assert.equal(host.hostCtl.endGame().ok, false, 'already in the lobby');
+  a.leave();
+  b.leave();
+});
+
+test('app: one phone (local) — 🔁 restart deals afresh on the same phone, 🏠 goes to the lobby; a misfit lands in the lobby with the reason', async () => {
+  const f = appFixture();
+  const app = f.host;
+  app.local({ names: ['甲', '乙', '丙'] });
+  await app.lobby.selectGame('fake');
+  assert.equal(app.lobby.start().ok, true);
+  app.act('p1', { type: 'pick', n: 1 });
+  app.act('p2', { type: 'pick', n: 2 });
+  assert.deepEqual(app.state.focus.pids, ['p3']);
+  assert.equal(app.hostCtl.restart().ok, true);
+  await settle();
+  assert.equal(app.state.room.gameNo, 2);
+  assert.deepEqual(app.state.focus.pids, ['p1', 'p2', 'p3'], 'everybody picks again');
+  assert.equal(app.state.views.p1.myPick, null);
+  assert.equal(app.hostCtl.endGame().ok, true);
+  await settle();
+  assert.equal(app.state.room.phase, 'lobby');
+  // a fourth and fifth and sixth seat on the phone: the fake game takes 2–5
+  assert.equal(app.lobby.start().ok, true);
+  for (const n of ['丁', '戊', '己']) app.lobby.addSeat(n);   // mid-game: spectators
+  const r = app.hostCtl.restart();
+  assert.equal(r.ok, false);
+  assert.equal(r.lobby, true);
+  assert.match(r.message, /^返咗大廳：/);
+  await settle();
+  assert.equal(app.state.room.phase, 'lobby');
 });
 
 test('app: ink — the sender sees strokes at once, others get them relayed, drawing games sync on join', async () => {

@@ -246,6 +246,33 @@ export function tableConfirmText(text) {
   return text.trim().replace(/^再㩒一次[:：]\s*/, '').trim();
 }
 
+// ---------- 🔁 重新開始 / 🏠 結束遊戲 (real play: 「可以有重開/退出遊戲功能」) ----------
+
+/** What the armed ⋯ row asks (the arm adds 「再㩒一次：」). Two taps each: a stray thumb never throws a game away. */
+export const RESTART_CONFIRM = '重新開始？呢局唔計';
+export const END_GAME_CONFIRM = '結束遊戲？呢局唔計';
+
+/**
+ * What the host's own phone says after 🔁 (`kind` 'restart') or 🏠 ('end'), from the core's `{ ok, message, lobby? }`
+ * (every other phone gets the room's own notice). A restart that no longer fits the table landed in the lobby: the
+ * core's 「返咗大廳：<why>」. Anything else that failed: the core's message, or a plain 做唔到.
+ */
+export function gameEndToast(kind, res) {
+  if (res?.ok === true) return kind === 'restart' ? '🔁 重新開始咗 — 重新派過' : '🏠 返咗大廳';
+  const msg = typeof res?.message === 'string' ? res.message.trim() : '';
+  if (res?.lobby === true) return `🏠 ${msg || '人數唔夾，返咗大廳'}`;
+  return msg || (kind === 'restart' ? '而家重新開始唔到' : '而家結束唔到');
+}
+
+/**
+ * The shell mounts a screen once per instance: the play screen once per GAME (room view `gameNo`), so 🔁 重新開始
+ * gets a fresh play screen and nothing of the last deal's (a gate, an open sheet, a seat on screen, a half-picked
+ * target) survives into the new one. Every other screen is its own key.
+ */
+export function screenInstance(key, room) {
+  return key === 'play' ? `play#${Number(room?.gameNo) || 0}` : key;
+}
+
 export const ONE_PHONE_NARRATION = '一部手機：大家要閉眼，所以冇靜音 · 📜 讀稿要搵個唔玩嘅人讀';
 
 /**

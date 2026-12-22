@@ -50,6 +50,13 @@
 // `clockHeldAt` = the host time the held clock stands at); an
 // eyes-closed night has no 靜音 on a whole-table phone (U1: silentBarred / onePhoneNarration, applied by createApp);
 // and nobody there is listed as idle (#18).
+//
+// 🔁 重新開始 / 🏠 結束遊戲 mid-game (real play: 「可以有重開/退出遊戲功能」): restart() deals the same game again with the
+// same settings and table, toLobby() goes back to the lobby; either way the running game just stops — nothing scored,
+// no history line, its timers, table timer and clock hold gone — and every other phone gets a `notice`. The room view's
+// `gameNo` counts the games begun, so a phone can tell a fresh deal from the last one (the shell remounts the play
+// screen on it), and an action a phone sent from before the restart (its `rev` is older than the new game's first
+// views) is refused instead of landing in the new deal.
 // ============================================================
 
 import { HOST, ACT, clone, cryptoRng, needsEyesClosed } from './engine-kit.js?v=1';
@@ -80,6 +87,11 @@ export const GROUP_KEY = 'bgb:group';
 
 const VERSION_REASON = '版本唔同，兩邊都 refresh 一下個頁面';
 const V1_REASON = '呢間房用緊新版本嘅桌遊盒 — 請重新整理個頁面再入';
+
+// what every other phone is told when the host stops a game mid-way (the host's own phone says its own words)
+export const RESTARTED_NOTICE = '🔁 房主重新開始咗';
+export const ENDED_NOTICE = '🏠 房主結束咗遊戲';
+export const MISFIT_NOTICE = '🏠 房主想重新開始，但人數唔夾 — 返咗大廳';
 
 const fail = (message) => ({ ok: false, message });
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -125,6 +137,7 @@ export class Room {
   #disposed = false;
   #gcTimer = null;
   #timerRing = null;
+  #gameRev = 0;        // the rev of the current game's first views: a remote `act` from before it is stale (a restart)
 
   /**
    * @param {object}   o
@@ -191,6 +204,7 @@ export class Room {
       this.narration = { mode: snap.narration?.mode ?? 'voice' };
       this.narrationPref = NARRATION_MODES.includes(snap.narrationPref) ? snap.narrationPref : this.narration.mode;
       this.rev = snap.rev ?? 0;
+      this.gameNo = Number(snap.gameNo) || 0;
       this.banned = new Set(snap.banned ?? []);
       this.carries = isObj(snap.carries) ? snap.carries : {};
       this.session = null;
@@ -216,6 +230,7 @@ export class Room {
       this.narration = { mode: NARRATION_MODES.includes(o.narrationMode) ? o.narrationMode : 'voice' };
       this.narrationPref = this.narration.mode;   // the host's own choice; a game's meta.narrationDefault overrides it while selected
       this.rev = 0;
+      this.gameNo = 0;            // games begun in this room (a restart mid-game is a new one)
       this.banned = new Set();
       this.carries = {};          // gameId → the last result().carry of that game (anti-streak); host only, never sent
       this.session = null;
@@ -351,6 +366,8 @@ export class Room {
     }
     return {
       phase: this.phase,
+      // the games begun so far: a new number while still `playing` = 🔁 重新開始 (the play screen starts afresh)
+      gameNo: this.gameNo,
       players: this.players.map((p) => this.#publicPlayer(p)),
       gameId: this.gameId,
       config: clone(this.config),
@@ -529,7 +546,9 @@ export class Room {
     }
     switch (msg.t) {
       case 'act': {
-        const ok = this.act(dev.id, msg.pid, msg.action);
+        // a tap made on the last deal's screen (sent before a 🔁 restart reached that phone) never lands in the new one
+        const stale = typeof msg.rev === 'number' && msg.rev < this.#gameRev;
+        const ok = !stale && this.act(dev.id, msg.pid, msg.action);
         // after the batch: the views that action produced are already on the wire, ahead of the ack
         if ((typeof msg.id === 'number' && Number.isFinite(msg.id)) || (typeof msg.id === 'string' && msg.id.length <= 40)) {
           this.#send(dev, { t: 'ack', id: msg.id, ok: !!ok });
@@ -1036,6 +1055,8 @@ export class Room {
     }
     this.session = session;
     this.phase = 'playing';
+    this.gameNo += 1;
+    this.#gameRev = this.rev + 1;   // the flush at the end of this batch sends the new game's first views at rev + 1
     this.lastResult = null;
     this.waiting.clear();
     this.lastConfigs[this.gameId] = clone(this.config);
@@ -1165,6 +1186,16 @@ export class Room {
     this.waiting.clear();
   }
 
+  /**
+   * The running game stops where it is (🔁 / 🏠 mid-game): its session and its timers go (deadline, cue, the clock
+   * hold with the session), nothing is scored, and the table timer (T1) goes with it — a countdown started for that
+   * game, or one 暫停 held, must not run on into the next deal or the lobby.
+   */
+  #abort() {
+    this.#endSession();
+    if (this.timer) { this.timer = null; this.#armTimer(); }
+  }
+
   /** Spectators sit down, orphaned (kicked/left) seats go. */
   #promote() {
     this.players = this.players.filter((p) => !p.kicked);
@@ -1173,27 +1204,55 @@ export class Room {
     this.#gcDevices();
   }
 
+  /** Tell every other phone (never the host's own: it said its own words) why its game just changed under it. */
+  #tellGuests(text) {
+    for (const dev of this.devices.values()) if (!dev.local && dev.peerId) this.#send(dev, { t: 'notice', text });
+  }
+
   /** 再玩一局: same game, same table (spectators now play). Falls back to the lobby if it no longer fits. */
   again() {
     if (this.phase !== 'results') return fail('未玩完');
-    return this.#batch(() => {
-      this.#endSession();
-      this.#promote();
-      this.phase = 'lobby';
-      this.lobbySince = this.nowFn();
-      this.#afterHeadcount();
-      const r = this.#begin();
-      this.#mark(true, true);
-      this.#refreshLobbyGc();
-      return r;
-    });
+    return this.#batch(() => this.#dealAgain(false));
   }
 
-  /** 換遊戲 — also works as "abort" while playing (nothing is scored). */
+  /**
+   * 🔁 重新開始 — the host's ⋯ while playing (and 再玩一局 on the results screen): the same game, the same settings, the
+   * same table, a fresh deal. Mid-game the running game just stops (#abort: nothing scored, no history line, no
+   * carry). Spectators sit down and orphaned seats go, as after a game; the settings stay exactly as they were unless
+   * that changed the head-count (then untouched settings follow it, as in the lobby). A table that no longer fits the
+   * game lands in the lobby instead: `{ ok: false, message: '返咗大廳：<why>', lobby: true }`. Every other phone is
+   * told (`notice`), after the new state is on its way.
+   */
+  restart() {
+    if (this.phase === 'results') return this.again();
+    if (this.phase !== 'playing') return fail('而家唔係玩緊遊戲');
+    const r = this.#batch(() => this.#dealAgain(true));
+    this.#tellGuests(r.ok ? RESTARTED_NOTICE : MISFIT_NOTICE);
+    return r;
+  }
+
+  /** again() / restart(): back through the lobby and straight into a new deal (or stay there when it does not fit). */
+  #dealAgain(abort) {
+    const n = this.#seated().length;
+    if (abort) this.#abort(); else this.#endSession();
+    this.#promote();
+    this.phase = 'lobby';
+    this.lobbySince = this.nowFn();
+    // after a game the settings follow the head-count as in the lobby; a restart keeps them unless the table changed
+    if (!abort || this.#seated().length !== n) this.#afterHeadcount();
+    const r = this.#begin();
+    this.#mark(true, true);
+    this.#refreshStalls();
+    this.#refreshLobbyGc();
+    return r.ok ? r : { ...r, message: `返咗大廳：${r.message}`, lobby: true };
+  }
+
+  /** 換遊戲 — and 🏠 結束遊戲 while playing: the game stops where it is (#abort, nothing scored), every other phone is told. */
   toLobby() {
     if (this.phase === 'lobby') return fail('已經喺大廳');
-    return this.#batch(() => {
-      this.#endSession();
+    const abort = this.phase === 'playing';
+    const r = this.#batch(() => {
+      if (abort) this.#abort(); else this.#endSession();
       this.#promote();
       this.phase = 'lobby';
       this.lobbySince = this.nowFn();
@@ -1203,6 +1262,8 @@ export class Room {
       this.#refreshLobbyGc();
       return { ok: true, message: '' };
     });
+    if (abort) this.#tellGuests(ENDED_NOTICE);
+    return r;
   }
 
   // ============================================================
@@ -1628,6 +1689,7 @@ export class Room {
       narration: { mode: this.narration.mode },
       narrationPref: this.narrationPref,
       rev: this.rev,
+      gameNo: this.gameNo,
       banned: [...this.banned],
       carries: clone(this.carries),
       timer: this.timer ? { ...this.timer } : null,
