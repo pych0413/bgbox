@@ -146,6 +146,9 @@ Phone mode leaves a keepsake: one picture per round — the grid of everybody's 
   估嘅人, so it counts for them).
 - No 「你」 on the table screens (names only).
 
+Phone mode on a phone that holds two or more seats (a friend without a phone): the seats are called one after the other and share
+the one clock, so the second painter may get little of it; the draw screen says so on that phone (paper is fairer).
+
 ## 5. Engine
 
 ### State (plain JSON)
@@ -189,8 +192,9 @@ The session keeps one drawing per round (DESIGN §15.10), so the painters share 
 painters) or 3 × 3 grid; painter `i` of `painters` owns cell `i`. The painter's Canvas works on a full square; the UI's
 `createCellEncoder(cellBox(i, count))` maps every point into the cell, drops points closer than 2–3 cell units to the last one
 sent (the last point of a stroke always goes) and scales the width; tiles map a cell back with `painterInk`. 🗑️ 清除 would wipe
-every cell (`op: 'clear'`), so the UI sends one `undo` per stroke of the painter instead. Nine painters scribbling for a minute
-stay under the session's 12,000-point picture (tested). `canInk` = phone mode, `draw`, a painter who has not tapped 畫好喇.
+every cell (`op: 'clear'`), so the UI sends one `undo` per stroke of the painter instead. The encoder also takes a per-painter `limit()` (my `inkShare` minus the points I already have in the picture): past it the stroke is
+closed for everyone, the board stops taking new strokes and toasts 「你嘅畫板滿喇」, so the sum can never pass the session's
+12,000-point picture (tested with a fast finger, 16+ units a frame). `canInk` = phone mode, `draw`, a painter who has not tapped 畫好喇.
 `inkEpoch` moves on with every deal (redeals included) in phone mode.
 
 ### `focus`

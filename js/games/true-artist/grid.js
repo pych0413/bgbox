@@ -59,7 +59,7 @@ const STYLE_KEYS = ['color', 'width', 'eraser'];
  * stroke's last); style keys ride on the first batch that actually leaves. `{ op: 'undo' }` passes through;
  * `{ op: 'clear' }` is NOT sent as is (it would wipe every painter's cell) — the UI turns it into undos.
  */
-export function createCellEncoder(box, { step = 2 } = {}) {
+export function createCellEncoder(box, { step = 2, limit = null } = {}) {
   const live = new Map();   // stroke id → { last, pending, style, sent }
   return function encode(p) {
     if (!p || typeof p !== 'object') return null;
@@ -69,7 +69,7 @@ export function createCellEncoder(box, { step = 2 } = {}) {
     if (typeof id !== 'string' && typeof id !== 'number') return null;
     let st = live.get(id);
     if (!st) {
-      st = { last: null, pending: null, style: null, sent: false };
+      st = { last: null, pending: null, style: null, sent: false, closed: false };
       live.set(id, st);
       if (live.size > 64) live.delete(live.keys().next().value);   // strokes that never ended (a dropped pointer)
     }
@@ -89,7 +89,16 @@ export function createCellEncoder(box, { step = 2 } = {}) {
       st.style ??= {};
       st.style[k] = k === 'width' && Number.isFinite(p.width) ? Math.max(1, Math.round(p.width * box.scale)) : p[k];
     }
-    if (p.end) live.delete(id);
+    // per-painter cap (`limit()` = points I may still add): past it the stroke is closed for everyone, the rest stays local
+    const room = typeof limit === 'function' ? limit() : Infinity;
+    let capped = false;
+    if (Number.isFinite(room) && out.length > Math.max(0, room)) { out.length = Math.max(0, room); capped = true; }
+    if (st.closed) { if (p.end) live.delete(id); return null; }
+    if (capped || (Number.isFinite(room) && room <= 0)) {
+      if (!st.sent && !out.length) { if (p.end) live.delete(id); return null; }
+      st.closed = true;
+      p = { ...p, end: true };
+    } else if (p.end) live.delete(id);
     if (!out.length && (!p.end || !st.sent)) return null;
     const payload = { stroke: id, pts: out };
     if (p.end) payload.end = true;

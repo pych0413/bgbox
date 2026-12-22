@@ -314,6 +314,7 @@ export function mount(root, api) {
     let cv = null;
     let encSig = '';
     let encode = null;
+    let wasFull = false;
     return {
       el,
       update(v, c) {
@@ -321,12 +322,15 @@ export function mount(root, api) {
         if (i < 0) return;
         const box = cellBox(i, v.painters.length);
         const sig = `${roundKey(v)}|${i}|${v.painters.length}`;
-        if (sig !== encSig) { encSig = sig; encode = createCellEncoder(box, { step: minStep(v.painters.length) }); }
+        if (sig !== encSig) { encSig = sig; encode = createCellEncoder(box, { step: minStep(v.painters.length), limit: () => inkShare(view?.painters?.length ?? 1) - pointsOf(ctx?.ink ?? EMPTY_INK, view?.me) }); }
         const ink = c?.ink ?? EMPTY_INK;
+        const full = pointsOf(ink, v.me) >= inkShare(v.painters.length);
+        if (full && !wasFull) toast('🖍️ 你嘅畫板滿喇，㩒 ↩ 擦走啲先再畫');
+        wasFull = full;
         const props = {
           me: v.me ?? undefined,
           ink: painterInk(ink, v.me, box),
-          canDraw: !!v.draw?.canDraw && !c?.paused,
+          canDraw: !!v.draw?.canDraw && !c?.paused && !full,
           tools: 'full', oneStroke: false, minStrokeLen: 0,
           onInk: (p) => {
             if (p?.op === 'clear') {
@@ -395,7 +399,7 @@ export function mount(root, api) {
         if (tableBtn) tableBtn.disabled = !!c?.tableLocked;
         wait?.set(role === 'guesser' ? '大家畫緊，你唔好望佢哋畫！' : paper ? '大家用紙筆畫緊…' : '畫家喺自己部電話畫緊…');
         note.textContent = role === 'painter'
-          ? (d.mineDone ? '畫好喇，等其他人。' : paper ? '喺你張紙度畫，唔好俾人睇到。' : '喺上面畫，㩒 ↩ 可以擦返最後一筆。')
+          ? (d.mineDone ? '畫好喇，等其他人。' : paper ? '喺你張紙度畫，唔好俾人睇到。' : shared() ? '喺上面畫，㩒 ↩ 可以擦返最後一筆。部手機有幾位畫家要輪住畫，同一個鐘，用紙筆會公平啲。' : '喺上面畫，㩒 ↩ 可以擦返最後一筆。')
           : role === 'guesser' ? (v.deadline != null ? '夠鐘就會亮畫。' : '全部畫家㩒「畫好喇」就會亮畫。')
             : (v.passPhone || atTable ? '畫完任何一個人㩒「全部畫好」。' : '');
         note.hidden = !note.textContent;

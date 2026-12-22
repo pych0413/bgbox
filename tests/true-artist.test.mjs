@@ -941,28 +941,40 @@ test('true-artist grid: the encoder thins points, keeps the last one, carries st
   assert.equal(G.inkShare(9), Math.floor(G.PICTURE_PTS / 9));
 });
 
-test('true-artist grid: nine painters scribbling for a minute stay inside the session\'s 12,000-point picture', async () => {
+test('true-artist grid: nine fast painters stay inside the session\'s 12,000-point picture (per-painter cap)', async () => {
   const { normalizeInk, applyInkBatch } = await import('../js/core/session.js');
   const ink = { epoch: 1, strokes: [] };
   const rng = mulberry32(7);
+  let refused = 0;
   for (let k = 0; k < 9; k++) {
     const box = G.cellBox(k, 9);
-    const enc = G.createCellEncoder(box, { step: G.minStep(9) });
-    // 60 s at 60 Hz of a finger moving about 4 units a frame, in 30 strokes
-    for (let s = 0; s < 30; s++) {
+    const pid = `p${k}`;
+    const enc = G.createCellEncoder(box, { step: G.minStep(9), limit: () => G.inkShare(9) - G.pointsOf(ink, pid) });
+    // 60 s at 60 Hz of a finger moving about 16+ units a frame, in 60 strokes, shading hard
+    for (let s = 0; s < 60; s++) {
       let x = 100 + rng() * 800;
       let y = 100 + rng() * 800;
       for (let b = 0; b < 6; b++) {
         const pts = [];
-        for (let i = 0; i < 20; i++) { x = Math.max(0, Math.min(1000, x + (rng() - 0.5) * 8)); y = Math.max(0, Math.min(1000, y + (rng() - 0.3) * 8)); pts.push([x, y]); }
-        const w = enc({ stroke: `p${k}-a.${s}`, pts, end: b === 5, ...(b === 0 ? { color: '#17140e', width: 9 } : {}) });
-        if (w) applyInkBatch(ink, normalizeInk(`p${k}`, w));
+        for (let i = 0; i < 10; i++) { x = Math.max(0, Math.min(1000, x + (rng() - 0.5) * 48)); y = Math.max(0, Math.min(1000, y + (rng() - 0.5) * 48)); pts.push([x, y]); }
+        const w = enc({ stroke: `${pid}-a.${s}`, pts, end: b === 5, ...(b === 0 ? { color: '#17140e', width: 9 } : {}) });
+        if (!w) continue;
+        if (!applyInkBatch(ink, normalizeInk(pid, w))) refused++;
       }
     }
+    assert.ok(G.pointsOf(ink, pid) <= G.inkShare(9), `painter ${k} ${G.pointsOf(ink, pid)}`);
   }
   const total = ink.strokes.reduce((a, s) => a + s.pts.length, 0);
   assert.ok(total < 12000, `${total} points`);
-  assert.equal(ink.strokes.length, 9 * 30);
+  assert.equal(refused, 0);
+});
+
+test('true-artist grid: the cell encoder closes a stroke at the cap and sends nothing after it', () => {
+  const enc = G.createCellEncoder(G.cellBox(0, 4), { step: 2, limit: () => 3 });
+  const w = enc({ stroke: 's1', pts: [[0, 0], [100, 100], [200, 200], [300, 300], [400, 400]], color: '#000', width: 5 });
+  assert.equal(w.pts.length, 3);
+  assert.equal(w.end, true);
+  assert.equal(enc({ stroke: 's1', pts: [[500, 500]], end: true }), null);
 });
 
 // ---------- UI smoke test (tiny DOM shim; no browser) ----------
