@@ -78,6 +78,13 @@ export const GAMES = [
     load: () => import('./9upper/index.js?v=1'),
   },
   {
+    id: 'true-artist',
+    meta: { name: '真畫家', emoji: '🖼️', players: [4, 10], minutes: [15, 30], batch: 1,
+      singleDevice: 'full', narration: 'optional',
+      blurb: '得一個真畫家知道畫乜，其他人靠一條線索扮 — 邊個先係真？' },
+    load: () => import('./true-artist/index.js?v=1'),
+  },
+  {
     id: 'custom',
     meta: { name: '通用派牌＋骰盅', emoji: '🎲', players: [2, 16], minutes: [5, 30], batch: 1,
       singleDevice: 'full', narration: 'none',

@@ -46,6 +46,13 @@ export const BANKS = {
     load: () => import('../data/9upper-terms.js?v=1'),
     key: (e) => e.term,
   },
+  'true-artist': {
+    name: '真畫家題目',
+    file: 'true-artist-topics.js',
+    // the bank file exports `TOPICS` (a named export), not a default array
+    load: () => import('../data/true-artist-topics.js?v=1').then((m) => m.TOPICS ?? m.default),
+    key: (e) => e.w,
+  },
 };
 
 const USED_KEY = (id) => `bgb:bag:${id}`;

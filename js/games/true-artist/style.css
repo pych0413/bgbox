@@ -1,0 +1,139 @@
+/* ============================================================
+   真畫家 (true-artist) — game chrome. Loaded by the shell (meta.css = true).
+   Uses the base.css tokens (--surface, --line, --text, --accent …) and its
+   .btn / .c-cover / .c-timer / .c-playerpicker / .c-canvas components; only this
+   game's own layout lives here, every class is .ta-*.
+   ============================================================ */
+
+.ta { display: flex; flex-direction: column; gap: .75rem; }
+.ta-body { min-width: 0; }
+.ta-stack { display: flex; flex-direction: column; gap: .75rem; }
+.ta-stack > .btn, .ta-stack .c-cover { margin-bottom: 0; }
+.ta-h { margin: .25rem 0 0; font-size: 1.125rem; font-weight: 800; text-align: center; }
+.ta-note { margin: 0; text-align: center; color: var(--text-dim); font-size: .8125rem; line-height: 1.6; }
+.ta-progress { margin: 0; text-align: center; font-weight: 700; font-size: .875rem; }
+.ta-redo { margin: 0; padding: .5rem .75rem; border-radius: var(--radius); background: var(--surface-2); font-size: .8125rem; text-align: center; }
+
+/* ---------- the public category card ---------- */
+
+.ta-cat {
+  text-align: center; padding: .75rem 1rem .875rem;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  box-shadow: inset 0 .1875rem 0 var(--accent);
+}
+.ta-cat-kicker { font-size: .75rem; letter-spacing: .06em; color: var(--text-dim); }
+.ta-cat-text { margin: .125rem 0; font-size: 1.75rem; font-weight: 800; line-height: 1.25; overflow-wrap: anywhere; }
+.ta-cat-note { font-size: .8125rem; color: var(--text-dim); }
+.ta-cat.hidden-cat .ta-cat-text { color: var(--text-dim); }
+.ta-cat.solved .ta-cat-note { color: var(--text); font-weight: 800; font-size: 1rem; }
+
+/* ---------- waiting ---------- */
+
+.ta-wait { text-align: center; padding: 1rem 0 .5rem; }
+.ta-wait-emoji { font-size: 2.75rem; line-height: 1; animation: ta-bob 2.6s ease-in-out infinite; }
+.ta-wait-text { margin: .75rem 0 0; color: var(--text-dim); font-size: .9375rem; }
+@keyframes ta-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-.375rem); } }
+
+/* ---------- the hold-to-peek card face (same three lines for every role) ---------- */
+
+.ta-face {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem;
+  width: 100%; height: 100%; text-align: center;
+}
+.ta-face-role { font-size: 1.125rem; font-weight: 800; color: var(--accent); }
+.ta-face-main {
+  display: flex; align-items: center; justify-content: center; min-height: 3em;
+  font-size: 1.375rem; font-weight: 800; line-height: 1.35; overflow-wrap: anywhere;
+}
+.ta-face-note { font-size: .8125rem; color: var(--text-dim); }
+
+/* ---------- drawing ---------- */
+
+.ta-board-wrap { display: flex; flex-direction: column; gap: .375rem; }
+.ta-meter { margin: 0; text-align: center; font-size: .8125rem; color: var(--text-dim); }
+.ta-done.armed, .ta-stop.armed, .ta-decide.armed { outline: 2px solid var(--accent); }
+
+/* ---------- the drawings, side by side ---------- */
+
+.ta-gallery { display: flex; flex-direction: column; gap: .5rem; }
+.ta-paper {
+  padding: .75rem; text-align: center; font-weight: 800; font-size: 1.0625rem;
+  background: var(--surface-2); border: 1px dashed var(--accent); border-radius: var(--radius);
+}
+.ta-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr)); gap: .5rem; }
+.ta-tile {
+  display: flex; flex-direction: column; gap: .25rem; padding: .25rem; min-width: 0;
+  background: var(--surface); color: var(--text); font: inherit; text-align: center;
+  border: 2px solid var(--line); border-radius: var(--radius); cursor: pointer;
+}
+/* a tile is view-only and sits mid-screen: no back-swipe inset, a small sheet */
+.ta-tile .c-canvas-stage { padding-inline: 0; }
+.ta-tile .c-canvas-col { width: 100%; }
+.ta-tile .c-canvas-paper { border-radius: .5rem; box-shadow: 0 0 0 1px var(--line); pointer-events: none; }
+.ta-tile.real { border-color: #4ec97a; }
+.ta-tile.picked:not(.real) { border-color: #e4573d; }
+.ta-tile-name {
+  font-size: .75rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border-bottom: 3px solid var(--seat, var(--accent));
+}
+.ta-zoom { display: flex; flex-direction: column; gap: .375rem; padding: .5rem; background: var(--surface-2); border-radius: var(--radius-lg); }
+.ta-zoom-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.ta-zoom-name { font-weight: 800; border-bottom: 3px solid var(--seat, var(--accent)); }
+
+/* ---------- explaining ---------- */
+
+.ta-announce { text-align: center; padding: .5rem; border-radius: var(--radius); background: var(--surface-2); }
+.ta-announce.me { outline: 2px solid var(--accent); }
+.ta-announce-main { font-size: 1.25rem; font-weight: 800; }
+.ta-announce-next { font-size: .8125rem; color: var(--text-dim); }
+.ta-speakers { display: flex; flex-direction: column; gap: .375rem; }
+.ta-speaker {
+  display: grid; grid-template-columns: .75rem 1fr auto; align-items: center; gap: .5rem;
+  width: 100%; padding: .5rem .75rem; text-align: left; font: inherit; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.ta-speaker.callable { cursor: pointer; border-color: var(--accent); }
+.ta-speaker.now { border-color: var(--accent); background: var(--surface-2); }
+.ta-speaker.done, .ta-speaker.away { opacity: .6; }
+.ta-speaker-dot { width: .75rem; height: .75rem; border-radius: 50%; background: var(--seat, var(--accent)); }
+.ta-speaker-state { font-size: .8125rem; color: var(--text-dim); }
+.ta-guesserbtns { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.ta-guesserbtns.solo { grid-template-columns: 1fr; }
+.ta-guesserbtns > [hidden] { display: none; }
+
+/* ---------- the result ---------- */
+
+.ta-verdict { text-align: center; padding: .75rem; border-radius: var(--radius-lg); background: var(--surface-2); }
+.ta-verdict.hit { box-shadow: inset 0 0 0 2px #4ec97a; }
+.ta-verdict-line { font-size: .875rem; }
+.ta-verdict-line.first { font-size: 1.125rem; font-weight: 800; margin-bottom: .25rem; }
+.ta-truth { text-align: center; }
+.ta-truth-label { font-size: .75rem; color: var(--text-dim); }
+.ta-truth-topic { font-size: 2rem; font-weight: 800; }
+.ta-truth-real { font-weight: 700; }
+.ta-clues { display: flex; flex-direction: column; gap: .25rem; }
+.ta-clues-head { font-size: .8125rem; font-weight: 800; color: var(--text-dim); }
+.ta-clue {
+  display: flex; justify-content: space-between; gap: .5rem; padding: .375rem .625rem;
+  border-left: 3px solid var(--seat, var(--accent)); background: var(--surface); border-radius: var(--radius);
+}
+.ta-clue.picked { background: var(--surface-2); font-weight: 700; }
+.ta-clue-text { color: var(--text-dim); }
+.ta-changes { text-align: center; font-size: .8125rem; color: var(--text-dim); }
+
+/* ---------- scores ---------- */
+
+.ta-scores { display: flex; flex-wrap: wrap; gap: .375rem; justify-content: center; }
+.ta-score {
+  display: inline-flex; align-items: center; gap: .375rem; padding: .25rem .625rem;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 99px; font-size: .8125rem;
+}
+.ta-score.me { border-color: var(--accent); }
+.ta-score.lead { background: var(--surface-2); font-weight: 800; }
+.ta-score-dot { width: .5rem; height: .5rem; border-radius: 50%; background: var(--seat); }
+.ta-score-n { font-weight: 800; }
+.ta-score-d.up { color: #4ec97a; font-weight: 800; }
+
+.ta-final { display: flex; flex-direction: column; gap: .375rem; }
+.ta-final-row { display: flex; justify-content: space-between; padding: .5rem .75rem; background: var(--surface); border-radius: var(--radius); }
+.ta-final-row.lead { font-weight: 800; box-shadow: inset 0 0 0 2px var(--accent); }

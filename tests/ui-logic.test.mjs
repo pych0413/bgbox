@@ -164,10 +164,10 @@ test('ui: results — { h } and 「── 標題 ──」 lines start sections;
 });
 
 test('ui: turn-order games get the 「座位次序＝輪流次序」 lobby hint; meta.turnOrder overrides the list', () => {
-  for (const id of ['undercover', 'spyfall', '9upper', 'avalon', 'werewolf', 'fake-artist', 'draw-guess']) {
+  for (const id of ['undercover', 'spyfall', '9upper', 'avalon', 'werewolf', 'fake-artist', 'draw-guess', 'true-artist']) {
     assert.equal(turnOrderMatters(id, {}), true, id);
   }
-  assert.ok(TURN_ORDER_GAMES.length === 7);
+  assert.ok(TURN_ORDER_GAMES.length === 8);
   assert.equal(turnOrderMatters('cheese-thief', {}), false);
   assert.equal(turnOrderMatters('custom', undefined), false);
   assert.equal(turnOrderMatters('custom', { turnOrder: true }), true, 'a game can opt in');
