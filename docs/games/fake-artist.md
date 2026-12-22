@@ -82,7 +82,7 @@ guess, spoken aloud.
 | `rounds` | 打幾多局 | int 0–20 | 0 | shown for `rounds` and for `none`; 0 = one round per player (N rounds) |
 | `first` | 邊個先畫 | select `qm` / `auto` / `random` | `qm` | shown only with a QM. `qm` = the QM taps who starts (**the official rule, the default**), `auto` = left of the QM (house rule: no tell), `random`. With the app as QM there is nobody to choose: the first drawer is random over all artists |
 | `turnSecs` | 每筆限時（秒） | seconds 0–60 | 0 | 0 = no clock; a timed-out stroke is **given up** (the slot is used, no second chance) |
-| `antiStreak` | 上一局嘅假畫家呢局唔做 | bool | false | BACKLOG #20; only while ≥ 3 other candidates remain. Also covers the first round of the next game (`carry.lastFake`; with several fakes `carry.lastFakes`, and all of them sit out while ≥ fakes + 2 candidates remain) |
+| `antiStreak` | 上一局嘅假畫家呢局唔做 | bool | false | BACKLOG #20; only while ≥ 3 other candidates remain. Also covers the first round of the next game (`carry.lastFake`; with several fakes `carry.lastFakes`, and all of them sit out while ≥ 2 × fakes + 1 candidates remain) |
 | `topics` | 題目類別 | categories → `{ cats, levels }` | `{ cats: [], levels: [] }` | empty cats = every drawable category; empty levels = 簡單 + 中等 (level 3 is not drawable one stroke at a time). Only affects words the app picks (手機出題, and the QM's 🎲) |
 | `vote` | 投票方式 | select `ballot` / `point` | `ballot`; `point` in a one-phone room | `ballot` = each artist picks on a phone in secret (one phone: in turn, behind hand-over cards). `point` = **一齊指** (U7, the research's physical 3-2-1 point): the table counts 「三、二、一，指！」, everybody points at once, one person enters who pointed at whom (§3.5) |
 | `passPhone` | — (hidden) | bool | `false`; `true` in a one-phone room | set by `config.defaults` from `env.singleDevice` (DESIGN §7.1 #3): the phone goes round, so secret ballots start with a shared look at the picture and the cues say 「輪流投」 (§3.5) |
@@ -138,7 +138,7 @@ catch), and a warning about `first: 'qm'` that fired on every default app-QM set
 3. The fake is dealt **uniformly at random among the artists** (never chosen by the QM; the QM is never the fake). `antiStreak`
    keeps last round's fake out of the draw while enough candidates remain. With `fakes` > 1: `min(fakes, maxFakes(present artists))`
    distinct fakes, uniformly at random, kept in seat order (`round.nFakes` is the public count, fixed at the start of the round);
-   `antiStreak` keeps all of last round's fakes out while at least fakes + 2 candidates remain (3 with one fake, as before). One fake
+   `antiStreak` keeps all of last round's fakes out while at least 2 × fakes + 1 candidates remain (5 for two fakes, 7 for three; 3 with one fake, as before — a smaller pool would let a real artist work out most of the new fakes from the public ones). One fake
    makes exactly the same random draw as before the option existed.
 4. First drawer: see `first` (official: the QM picks). With the app as QM it is random over all artists, independent of who the fake is (BACKLOG #20).
 5. Drawing order is clockwise (seat order) from the first drawer, two laps, so nobody ever draws twice in a row.
@@ -392,7 +392,7 @@ A fake nobody exposed stays hidden until the result.
   「打緊…」; the sender sees its own text). Then guesses that match the bank are right by themselves; the rest go to the judge (`judge` phase),
   one row each.
 - The judge: the human QM; else the host seat unless it is an EXPOSED fake; else the next present artist after the first exposed fake that is
-  not exposed. Hidden fakes are deliberately not skipped (skipping one would name it); a hidden fake that judges has already escaped and gains nothing.
+  not exposed. Hidden fakes are deliberately not skipped (skipping one would name it); a hidden fake can therefore judge a teammate's guess (several fakes only; in points mode it may rule a wrong spoken guess correct). Known and accepted: avoiding it would name the fake.
 - Host 下一步 / autoAct: an unsent typed guess counts as no answer (wrong); an unruled guess as wrong (`by: 'auto'`). Never a win for a fake.
 
 **Score and win.** A fake **failed** when it was exposed and did not guess right; every other fake (hidden, or exposed and right) did **fine**.

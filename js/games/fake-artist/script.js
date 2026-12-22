@@ -76,10 +76,11 @@ export function cueVote({ pass = false } = {}) {
     : '畫完喇！睇清楚幅畫，揀你覺得邊個係假畫家。三、二、一，投！';
 }
 
-export function cueRevote({ pass = false } = {}) {
+export function cueRevote({ pass = false, fakes = 1 } = {}) {
+  const who = fakes > 1 ? '唔喺平票入面嘅人' : '冇被指嘅人';
   return pass
-    ? '平票！冇被指嘅人輪流再投一次，只可以喺平票嘅人入面揀，全部投完先好講。'
-    : '平票！冇被指嘅人再投一次，只可以喺平票嘅人入面揀。';
+    ? `平票！${who}輪流再投一次，只可以喺平票嘅人入面揀，全部投完先好講。`
+    : `平票！${who}再投一次，只可以喺平票嘅人入面揀。`;
 }
 
 /** One phone, secret ballots: the finished picture lies in the middle first. */
@@ -88,9 +89,9 @@ export function cueLook() {
 }
 
 /** 一齊指 (U7): look, talk, then the 3-2-1. */
-export function cuePoint({ second = false } = {}) {
+export function cuePoint({ second = false, fakes = 1 } = {}) {
   return second
-    ? '平票！冇被指嘅人再一齊指一次，只可以指平票嘅人。準備好就數三、二、一。'
+    ? `平票！${fakes > 1 ? '唔喺平票入面嘅人' : '冇被指嘅人'}再一齊指一次，只可以指平票嘅人。準備好就數三、二、一。`
     : '畫完喇！大家睇清楚幅畫，可以傾，但唔好講題目。傾完就數三、二、一，一齊指住你覺得係假畫家嘅人。';
 }
 
@@ -228,8 +229,8 @@ export function hintFor(c) {
       if (c.voted) return '投咗喇，等其他人投完。';
       return several ? `有${num(c.fakes)}個假畫家：揀一個你最肯定嘅；唔可以投自己。` : '揀你覺得係假畫家嘅人再確定；唔可以投自己。';
     case 'revote':
-      if (c.point) return '平票：冇被指嘅人再一齊指一次，只可以指平票嘅人。';
-      return c.canVote ? '平票：喺平票嘅人入面再揀一個。' : '平票：等冇被指嘅人再投一次。';
+      if (c.point) return `平票：${several ? '唔喺平票入面嘅人' : '冇被指嘅人'}再一齊指一次，只可以指平票嘅人。`;
+      return c.canVote ? '平票：喺平票嘅人入面再揀一個。' : `平票：等${several ? '唔喺平票入面嘅人' : '冇被指嘅人'}再投一次。`;
     case 'tally':
       return '睇吓邊個投邊個，幾秒後自動繼續。';
     case 'guess':
@@ -324,7 +325,7 @@ function revealLinesMany(rv, nm) {
       else out.push(`平票（${names(tied, nm)}），平票嘅人都算被揪出。`);
     }
     const outList = Array.isArray(rv.out) ? rv.out : [];
-    out.push(outList.length ? `票數最高嘅 ${N} 個算被揪出：${names(outList, nm)}。` : '冇人算被揪出。');
+    out.push(outList.length ? `${outList.length === N ? `票數最高嘅 ${N} 個` : ''}算被揪出：${names(outList, nm)}。` : '冇人算被揪出。');
     if (f.exposed.length) out.push(`${names(f.exposed, nm)} 係假畫家，被揪出咗。`);
     if (f.hidden.length) out.push(`${names(f.hidden, nm)} 冇被揪出，逃脫咗。`);
   }

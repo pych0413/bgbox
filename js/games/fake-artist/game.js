@@ -266,7 +266,7 @@ export const rules = {
     { title: '幾個假畫家', body:
       '人多可以揀多過一個假畫家（設定「假畫家人數」）：6 個畫家或以上可以有 2 個，8 個或以上可以有 3 個；真畫家永遠比假畫家多最少 2 個。\n'
       + '・每個假畫家都只係見到 ✕，唔知其他假畫家係邊個。\n'
-      + '・投票照舊每人一票。票數最多嗰幾個人（有幾多個假畫家就幾多個）算被揪出；喺界線上平票就睇「平票點算」：現行規則平票嘅都算被揪出；舊版規則平票嗰幾個唔算；民間玩法冇被指嘅人喺平票嗰幾個入面再投一次。\n'
+      + '・投票照舊每人一票。票數最多嗰幾個人（有幾多個假畫家就幾多個）算被揪出；喺界線上平票就睇「平票點算」：現行規則平票嘅都算被揪出；舊版規則平票嗰幾個唔算；民間玩法唔喺平票嗰幾個入面嘅人（包括最高票嗰啲）喺平票嗰幾個入面再投一次。\n'
       + '・每個被揪出嘅假畫家都有一次機會估題目，大家一齊估：開口講就數三、二、一一齊講，判斷嗰個人逐個㩒啱或者錯；打字就各自喺手機打，全部打完先公開。\n'
       + '・計分：冇被揪出或者估中嘅假畫家每個 +1，出題者（如果有）每個咁嘅假畫家 +1；每個被揪出又估錯嘅假畫家，每個真畫家 +1。\n'
       + '・邊隊贏：要揪晒所有假畫家，而且佢哋個個都估錯，真畫家先贏；否則假畫家一隊（連出題者）贏。「唔計分」就淨係睇呢個。' },
@@ -715,11 +715,11 @@ function pickFakes(s, ctx) {
   let pool = here(s, r.artists);
   const k = fakesFor(s, pool);
   r.nFakes = k;
-  // optional anti-streak: last round's fakes sit out only while at least k + 2 candidates remain (3 with one fake),
-  // so it never comes close to naming a fake
+  // optional anti-streak: last round's fakes sit out only while enough candidates remain: 3 with one fake, and
+  // 2k + 1 with several (5 for two, 7 for three), so a real artist still cannot pin the new fakes down
   const last = s.lastFakes ?? [];
   const keep = pool.filter((p) => !last.includes(p));
-  if (s.cfg.antiStreak && keep.length < pool.length && keep.length >= k + 2) pool = keep;
+  if (s.cfg.antiStreak && keep.length < pool.length && keep.length >= (k === 1 ? 3 : 2 * k + 1)) pool = keep;
   if (k === 1) return [pool[rint(ctx.rng, pool.length)]];
   const left = pool.slice();
   const out = [];
@@ -944,7 +944,8 @@ function afterTally(s, ctx) {
 /**
  * Who rules on the guesses: the human QM; otherwise the host seat (if it is not an exposed fake), else the next
  * artist after the (first) exposed fake. Only EXPOSED fakes are passed over: skipping a hidden one would name it
- * (「點解唔係房主判？」). A hidden fake that ends up judging gains nothing — its own fate is settled already.
+ * (「點解唔係房主判？」). A hidden fake can therefore end up judging a teammate's guess (several fakes only):
+ * a known, accepted bias, because avoiding it would name the fake.
  */
 function pickJudge(s) {
   const r = s.round;
@@ -1227,12 +1228,12 @@ function rawCue(s) {
       const second = s.phase === 'revote';
       if (v?.mode === 'point') {
         return v.countAt == null
-          ? { id: `${id}:point`, text: S.cuePoint({ second }), minMs: 2500 }
+          ? { id: `${id}:point`, text: S.cuePoint({ second, fakes: r.nFakes ?? 1 }), minMs: 2500 }
           : { id: `${id}:go:${v.counts ?? 1}`, text: S.cuePointGo(), minMs: 2500 };
       }
       if (v?.look) return { id: `${id}:look`, text: S.cueLook(), minMs: 3000 };
-      if (s.cfg.passPhone) return { id, text: second ? S.cueRevote({ pass: true }) : S.cueVote({ pass: true }), minMs: 2500 };
-      return second ? { id, text: S.cueRevote(), minMs: 2500 } : { id, text: S.cueVote(), minMs: 3000 };
+      if (s.cfg.passPhone) return { id, text: second ? S.cueRevote({ pass: true, fakes: r.nFakes ?? 1 }) : S.cueVote({ pass: true }), minMs: 2500 };
+      return second ? { id, text: S.cueRevote({ fakes: r.nFakes ?? 1 }), minMs: 2500 } : { id, text: S.cueVote(), minMs: 3000 };
     }
     case 'tally': {
       const t = lastTally(r);

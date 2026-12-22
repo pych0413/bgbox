@@ -785,7 +785,7 @@ export function mount(root, api) {
         } else if (vt.countAt == null) {
           heading.textContent = second ? '平票！再一齊指' : '畫完喇！一齊指';
           note.textContent = second
-            ? `只有冇被指嘅人指，只可以指 ${vt.candidates.map(nameOf).join('、')}。準備好就㩒，數到「指」大家同時指。`
+            ? `${fakeN(v) > 1 ? '唔喺平票入面嘅人' : '只有冇被指嘅人'}指，只可以指 ${vt.candidates.map(nameOf).join('、')}。準備好就㩒，數到「指」大家同時指。`
             : '大家睇清楚幅畫，可以傾，唔好講題目。傾完就㩒，數到「指」大家同時指住你覺得係假畫家嘅人。'
               + (fakeN(v) > 1 ? `有 ${fakeN(v)} 個假畫家：每人指一個最肯定嘅，票數最高嘅 ${fakeN(v)} 個算被揪出。` : '');
           goBtn.textContent = '▶ 3、2、1，一齊指！';
@@ -857,9 +857,10 @@ export function mount(root, api) {
           const bits = [];
           if (t.tie && t.tied?.length) {
             bits.push(t.revote ? `${namesOf(t.tied)} 平票。`
-              : t.tieRule === 'escape' && !second ? `${namesOf(t.tied)} 平票：舊版規則當冇揪到。` : `${namesOf(t.tied)} 平票：都算被揪出。`);
+              : second ? `${namesOf(t.tied)} 平票，再投咗一次。`
+                : t.tieRule === 'escape' ? `${namesOf(t.tied)} 平票：舊版規則當冇揪到。` : `${namesOf(t.tied)} 平票：都算被揪出。`);
           }
-          if (!t.revote && t.out) bits.push(t.out.length ? `票數最高嘅 ${n} 個算被揪出：${namesOf(t.out)}。` : '冇人算被揪出。');
+          if (!t.revote && t.out) bits.push(t.out.length ? `${t.out.length === n ? `票數最高嘅 ${n} 個` : ''}算被揪出：${namesOf(t.out)}。` : '冇人算被揪出。');
           if (!t.revote && ex.length && ex.length < n) bits.push(`仲有 ${n - ex.length} 個假畫家冇被揪出。`);
           note.textContent = bits.join('');
           note.hidden = !note.textContent;

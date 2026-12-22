@@ -4063,3 +4063,11 @@ test('fake-artist fakes UI: the QM card names every fake, the tally names the ex
     dom.restore();
   }
 });
+
+test('fake-artist fakes: review fixes — the revote wording is plural-aware, the tally count is not claimed when fewer are out', async () => {
+  const S = await import('../js/games/fake-artist/script.js');
+  assert(S.cueRevote({ fakes: 1 }).includes('冇被指嘅人'), 'one fake keeps its words');
+  assert(!S.cueRevote({ fakes: 2 }).includes('冇被指嘅人') && S.cueRevote({ fakes: 2, pass: true }).includes('唔喺平票入面嘅人'), 'plural revote cue');
+  assert(!S.cuePoint({ second: true, fakes: 3 }).includes('冇被指嘅人'), 'plural pointing revote cue');
+  assert(S.hintFor({ phase: 'revote', fakes: 2, point: true }).includes('唔喺平票入面嘅人'), 'plural hint');
+});
