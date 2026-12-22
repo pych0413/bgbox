@@ -25,6 +25,15 @@
 //           never counts (resume() gives everyone a fresh window). resume() also puts the
 //           room back on the signalling server — reconnecting, or re-claiming the same code
 //           if the Peer was destroyed — so phones can re-dial the same four dice.
+// Joining (the first connect(), Dec 2026 「啱啱入去有啲難 link，要開幾次」). A cold page does all the
+// slow work on its first try (PeerJS id over HTTPS, the signalling socket, ICE), and one hung dial
+// used to eat the whole 15 s budget, so the join failed where a reopen (warm caches) worked. Now:
+// up to CONNECT_TRIES tries, each a dial that gives up after DIAL_TIMEOUT_MS; a signalling socket
+// that never opened, broke, or a dial that just hung gets a FRESH Peer for the next try (a stuck
+// socket is never waited on twice); a host that is not on the server (peer-unavailable: refreshing,
+// its phone locked) does not use up a try and is waited for up to CONNECT_MS. 'progress' events
+// ({ attempt, of, hostGone }) let the join screen say 連緊房主… / 再試緊（2/3）…; nudge() (the page
+// came back) cuts a pause short; close() stops it at once.
 // Every event worth knowing about afterwards goes to `log` (the ⚙️ 連線記錄); ids are
 // shortened there and no token ever is.
 // ============================================================
@@ -41,10 +50,15 @@ export const hasPeer = () => typeof globalThis.Peer === 'function';
 export const HOST_SILENT_MS = 15_000;
 /** Host: how often the liveness / signalling watchdog runs. */
 export const HOST_SWEEP_MS = 3000;
-/** Client: one dial waits this long for the channel to open. */
-export const DIAL_TIMEOUT_MS = 15_000;
-/** Client: the first connect() keeps trying (a host that is just refreshing) for this long. */
-export const CONNECT_MS = 15_000;
+/**
+ * Client: one dial waits this long for the channel to open. A WebRTC channel that is going to open does so in a few
+ * seconds; one that has not by now is dead (ICE failed, or the offer went into a dead socket) — a new try is faster.
+ */
+export const DIAL_TIMEOUT_MS = 10_000;
+/** Client: the first connect() (joining) gives up after this many failed tries (a host that is not there does not count). */
+export const CONNECT_TRIES = 3;
+/** Client: the first connect() keeps waiting for a host that is not on the signalling server (refreshing, phone locked) this long. */
+export const CONNECT_MS = 45_000;
 /** Waiting for a Peer to be open on the signalling server. */
 export const PEER_OPEN_MS = 10_000;
 
@@ -52,15 +66,15 @@ export const PEER_OPEN_MS = 10_000;
 const FATAL = new Set(['browser-incompatible', 'invalid-id', 'invalid-key', 'ssl-unavailable']);
 export const isFatalPeerError = (err) => FATAL.has(err?.type);
 
-// STUN gets us through most NATs; the free TURN relays rescue the
-// carrier-grade NATs that mobile data loves to sit behind.
-const ICE = {
+// STUN only. The free openrelay.metered.ca TURN entries (openrelayproject / openrelayproject) were removed
+// in Dec 2026: Metered's own DNS now answers 192.0.2.1 / 100::1 (documentation / discard addresses) for that
+// name, so they never produced a relay candidate, and the TCP entry kept ICE gathering from ever completing.
+// A phone behind a carrier-grade / symmetric NAT needs a working TURN relay — that takes an account with a
+// TURN provider (credentials in this public page), which is the owner's decision (docs/DESIGN.md §5).
+export const ICE = {
   iceServers: [
     { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
     { urls: 'stun:global.stun.twilio.com:3478' },
-    { urls: 'turn:openrelay.metered.ca:80',            username: 'openrelayproject', credential: 'openrelayproject' },
-    { urls: 'turn:openrelay.metered.ca:443',           username: 'openrelayproject', credential: 'openrelayproject' },
-    { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
   ],
 };
 
@@ -90,17 +104,26 @@ export const shortId = (id) => {
 };
 const why = (err) => String(err?.type || err?.message || err || 'unknown').slice(0, 60);
 const secs = (ms) => `${Math.round(ms / 100) / 10} s`;
+/** Note where a try failed on its error ('signalling' | 'dial'), unless it already says. */
+const withStage = (err, stage) => {
+  if (err && typeof err === 'object' && !err.stage) { try { err.stage = stage; } catch { /* frozen: fine */ } }
+  return err;
+};
 
-/** Resolve once the peer is open, or reject with the PeerJS error (or after `ms`, when timers are given). */
-function peerReady(peer, t = null, ms = 0) {
+/**
+ * Resolve once the peer is open, or reject with the PeerJS error (or after `ms`, when timers are given).
+ * `hold(fail)` hands the caller a way to fail the wait early (ClientNet.close()).
+ */
+function peerReady(peer, t = null, ms = 0, hold = null) {
   return new Promise((resolve, reject) => {
     let timer = null;
     const ok = (id) => { cleanup(); resolve(id); };
     const bad = (err) => { cleanup(); reject(err); };
-    const cleanup = () => { peer.off?.('open', ok); peer.off?.('error', bad); if (timer !== null) t.clearTimeout(timer); };
+    const cleanup = () => { peer.off?.('open', ok); peer.off?.('error', bad); if (timer !== null) { t.clearTimeout(timer); timer = null; } };
     peer.on('open', ok);
     peer.on('error', bad);
     if (t && ms) timer = t.setTimeout(() => { timer = null; bad(Object.assign(new Error('signalling server too slow'), { type: 'timeout' })); }, ms);
+    hold?.(bad);
   });
 }
 
@@ -352,6 +375,11 @@ export class HostNet extends Emitter {
  *   'reconnecting'  a re-dial is scheduled
  *   'host-gone'     a re-dial is scheduled, and the last one found no host under that code
  *   'error'         hopeless (a browser without WebRTC…) — the only status that stops the retries
+ * and, during the first connect() only, 'progress' ({ attempt, of, hostGone }) before every try:
+ *   attempt   the try about to start, 1-based (tries that found no host do not count)
+ *   of        CONNECT_TRIES
+ *   hostGone  the last try found no host under that code (it is waited for, up to CONNECT_MS)
+ * A rejected connect() carries `stage`: 'signalling' (no Peer open on the server) or 'dial' (no channel to the host).
  */
 export class ClientNet extends Emitter {
   /** @param {object} [o] { timers, now, makePeer, log } — see HostNet */
@@ -366,39 +394,88 @@ export class ClientNet extends Emitter {
     this._retryTimer = null;
     this._busy = false;        // a dial attempt is in flight
     this._connecting = false;  // connect() is running its own tries: no background retries meanwhile
-    this._failDial = null;     // fails the in-flight dial early (the host is not there)
+    this._failDial = null;     // fails the in-flight dial early (the host is not there, the signalling socket died)
+    this._failOpen = null;     // fails the in-flight wait for the signalling server early (close())
+    this._wake = null;         // ends connect()'s pause between two tries early (nudge, close)
+    this._renew = '';          // non-empty: the next try starts on a NEW Peer (the reason, for the log)
+    this._opened = new WeakSet();   // Peers that have been open on the signalling server at least once
   }
 
-  /** First connection. Keeps trying for CONNECT_MS (the host may be mid-refresh), then rejects with the last error. */
+  /**
+   * First connection (joining). Up to CONNECT_TRIES tries, a short pause between them; a try that found no host
+   * under the code (peer-unavailable) does not count, and that host is waited for until CONNECT_MS. Rejects with
+   * the last error. 'progress' before every try.
+   */
   async connect(code) {
     this.code = String(code);
     this.dead = false;
     this._connecting = true;
     const t0 = this.now();
+    let failed = 0;
+    let hostGone = false;
     try {
       for (let i = 1; ; i++) {
+        this.emit('progress', { attempt: failed + 1, of: CONNECT_TRIES, hostGone });
         try { await this.#attempt(); return; } catch (err) {
-          if (this.dead || isFatalPeerError(err) || this.now() - t0 >= CONNECT_MS) throw err;
-          if (err?.type === 'peer-unavailable') this.emit('status', 'host-gone');
-          await new Promise((r) => this.t.setTimeout(r, Math.min(1000 * i, 3000)));
+          if (this.dead || isFatalPeerError(err)) throw err;
+          // No host under the code. The cloud server's EXPIRE for an offer to nobody is not reliable (seen live, Dec
+          // 2026: 0.8 s the first time, nothing within 10 s the next), so a dial that just timed out right after a
+          // "no host" is taken as more of the same — the host is still away; CONNECT_MS bounds the wait.
+          hostGone = err?.type === 'peer-unavailable' || (hostGone && err?.type === 'timeout' && err?.stage === 'dial');
+          if (!hostGone) failed += 1;
+          this.log(`client: join try failed (${why(err)}) ${hostGone ? '— no host under that code yet' : `${failed}/${CONNECT_TRIES}`}`);
+          if (failed >= CONNECT_TRIES || this.now() - t0 >= CONNECT_MS) throw err;
+          if (hostGone) this.emit('status', 'host-gone');
+          await this.#pause(hostGone ? Math.min(1000 * i, 3000) : 1000 * failed);
           if (this.dead) throw err;
         }
       }
-    } finally { this._connecting = false; }
+    } finally { this._connecting = false; this._wake = null; }
+  }
+
+  /** connect()'s pause between two tries; nudge() / close() end it early. */
+  #pause(ms) {
+    return new Promise((resolve) => {
+      const done = () => {
+        if (this._wake === done) this._wake = null;
+        this.t.clearTimeout(timer);
+        resolve();
+      };
+      const timer = this.t.setTimeout(done, ms);
+      this._wake = done;
+    });
   }
 
   /** One try: a Peer that is open on the signalling server, then a channel to the host. */
   async #attempt() {
     this._busy = true;
     try {
-      await this.#ensurePeer();
-      await this.#dial();
+      try { await this.#ensurePeer(); } catch (err) {
+        // the signalling server did not take this Peer (socket error, server error, too slow): never wait on it twice
+        if (!this.dead) this._renew = `signalling: ${why(err)}`;
+        throw withStage(err, 'signalling');
+      }
+      try { await this.#dial(); } catch (err) {
+        // a dial that hung may have sent its offer into a dead socket; one that lost the socket cannot finish
+        if (!this.dead && (err?.type === 'timeout' || err?.type === 'disconnected')) this._renew = `dial: ${why(err)}`;
+        throw withStage(err, 'dial');
+      }
     } finally { this._busy = false; }
   }
 
-  /** A Peer open on the signalling server: the same one, reconnected if it lost the server, or a new one if destroyed. */
+  /**
+   * A Peer open on the signalling server: the same one, reconnected if it lost the server after having been on it;
+   * a NEW one if it was destroyed, never got onto the server, or the last try said so (`_renew`).
+   */
   async #ensurePeer() {
     let p = this.peer;
+    if (p && !p.destroyed && (this._renew || (p.disconnected && !this._opened.has(p)))) {
+      this.log(`client: new peer (${this._renew || 'signalling never opened'})`);
+      this.peer = null;            // first: its own 'disconnected' / 'error' while it is destroyed are a stale Peer's
+      try { p.destroy(); } catch { /* gone */ }
+      p = null;
+    }
+    this._renew = '';
     let fresh = false;
     if (!p || p.destroyed) {
       if (p) this.log('client: peer destroyed → new peer');
@@ -409,14 +486,22 @@ export class ClientNet extends Emitter {
       this.log('client: reconnect to signalling');
       try { p.reconnect(); } catch { /* destroyed meanwhile: the next attempt replaces it */ }
     }
-    if (fresh || p.open === false) await peerReady(p, this.t, PEER_OPEN_MS);
+    if (fresh || p.open === false) {
+      try { await peerReady(p, this.t, PEER_OPEN_MS, (fail) => { this._failOpen = fail; }); } finally { this._failOpen = null; }
+    }
     if (this.dead) throw new Error('closed');
   }
 
   #wirePeer(p) {
+    p.on('open', () => { this._opened.add(p); });
     // The signalling socket is only needed to dial: a lost one is reconnected lazily, by the next
     // attempt or nudge(). The data channel does not depend on it.
-    p.on('disconnected', () => { if (this.peer === p && !this.dead) this.log('client: signalling lost'); });
+    p.on('disconnected', () => {
+      if (this.peer !== p || this.dead) return;
+      this.log('client: signalling lost');
+      // mid-dial the answer / candidates can no longer get through: fail it now, not after DIAL_TIMEOUT_MS
+      if (!this.conn && this._failDial) this._failDial(Object.assign(new Error('signalling lost'), { type: 'disconnected' }));
+    });
     p.on('error', (err) => {
       if (this.peer !== p || this.dead) return;
       if (err?.type === 'peer-unavailable') {
@@ -502,9 +587,18 @@ export class ClientNet extends Emitter {
     return true;
   }
 
-  /** The page came back / the network returned: get the signalling socket back, and if there is no channel, dial now. */
+  /**
+   * The page came back / the network returned: get the signalling socket back, and if there is no channel, dial now.
+   * While the first connect() runs, it only ends a pause between two tries (each try sees to the Peer itself).
+   */
   nudge(reason = '') {
     if (this.dead) return false;
+    if (this._connecting) {
+      if (!this._wake) return false;           // a try is in flight: its own timeouts (or a lost socket) end it
+      this.log(`client: try again now (${reason || 'nudge'})`);
+      this._wake();
+      return true;
+    }
     const p = this.peer;
     if (p && !p.destroyed && p.disconnected && !this._busy) {
       this.log(`client: reconnect to signalling (${reason || 'nudge'})`);
@@ -524,7 +618,10 @@ export class ClientNet extends Emitter {
   close() {
     this.dead = true;
     if (this._retryTimer !== null) { this.t.clearTimeout(this._retryTimer); this._retryTimer = null; }
+    // a connect() still running stops now, not when its current wait would have run out
     this._failDial?.(new Error('closed'));
+    this._failOpen?.(new Error('closed'));
+    this._wake?.();
     try { this.conn?.close(); } catch { /* ignore */ }
     try { this.peer?.destroy(); } catch { /* ignore */ }
     this.conn = null; this.peer = null;

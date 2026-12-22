@@ -50,6 +50,13 @@
 //   host    net.js times out silent phones; on the way back from hidden every phone gets a fresh window
 //           (HostTransport.resume) and offline lobby seats do not lose the time this page was away
 //           (room.hostBack). The signalling server is rejoined at once (same code).
+//
+// Joining (Dec 2026, 「有時要開幾次條 link」): ClientNet.connect makes the quiet tries (net.js); its 'progress'
+// becomes state.connMessage (連緊房主… / 連唔到，再試緊（2/3）… / 揾唔到房主 — 叫房主開返個畫面…), which the join
+// screen shows. join() stores the hello's seat tokens BEFORE the first dial — a new seat brings a token of its
+// own, which the host adopts — so any retry (a re-dial, 再試, the page reopened) lands in the seat its first hello
+// made. No welcome within WELCOME_TIMEOUT → one re-dial, then a failure worded for 「再試」 (joinFailure); host
+// refusals carry `refused` (再試 would hear the same answer). A page that comes back mid-join tries again now.
 // ============================================================
 
 import { HostTransport, ClientTransport, PROTOCOL } from './transport.js?v=1';
@@ -73,6 +80,9 @@ const SNAP_SOFT_MAX = 1_500_000;           // JSON chars; past this the drawing 
 const PICTURES_MAX = 24;                   // earlier pictures kept for the results screen's keepsake
 const NOT_HOST = { ok: false, message: '淨係房主先做到呢樣' };
 const NO_PEER = '多部手機玩要上網 — 連線元件載入唔到。冇網絡可以揀「一部手機玩」。';
+const HOST_GONE_JOIN = '揾唔到房主 — 啲骰啱唔啱？啱就叫房主開返個畫面、唔好鎖機。等緊佢…';
+/** PeerJS error types that mean "the signalling server", not the host. */
+const SIGNAL_ERRORS = new Set(['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected', 'unavailable-id']);
 
 function emptyRoom() {
   return {
@@ -520,9 +530,10 @@ export function createApp(opts = {}) {
     try { t?.close(); } catch { /* already gone */ }
     state.claim = null;
     setConn('error', reason);
-    welcomeWaiter?.reject(new Error(reason));
+    // `refused`: the host said no (or the builds differ) — 再試 as it is would only hear the same answer
+    welcomeWaiter?.reject(Object.assign(new Error(reason), { refused: true }));
     welcomeWaiter = null;
-    claimWaiter?.reject(new Error(reason));
+    claimWaiter?.reject(Object.assign(new Error(reason), { refused: true }));
     claimWaiter = null;
   }
 
@@ -766,15 +777,40 @@ export function createApp(opts = {}) {
     setConn('online');
   }
 
+  /**
+   * The seats this device says hello with. A seat this phone already has in the room goes by its token; a NEW seat
+   * brings a token of its own (the host adopts it, room.js #hello), stored before the first dial — so a retry
+   * whose first hello did get through (the welcome was lost, the channel died, 再試, the page reopened) lands back
+   * in that same seat instead of meeting 「已經有人叫…」 or leaving a ghost. A still-pending seat (never welcomed: no
+   * id) retried under a corrected name keeps its token, and the host renames it in the lobby.
+   */
   function buildHelloSeats(code, names) {
     const saved = store.get(`bgb:seats:${code}`, []);
     const savedList = Array.isArray(saved) ? saved.filter((s) => s && typeof s.token === 'string') : [];
     const want = names.map((n) => String(n ?? '').trim()).filter(Boolean);
     if (!want.length) return savedList.map((s) => ({ id: s.id, name: s.name, token: s.token }));
+    const pending = savedList.length === 1 && !savedList[0].id ? savedList[0] : null;
+    if (pending && want.length === 1 && pending.name !== want[0]) return [{ name: want[0], token: pending.token }];
     return want.map((name) => {
       const s = savedList.find((x) => x.name === name);
-      return s ? { id: s.id, name, token: s.token } : { name };
+      return s ? { ...(s.id ? { id: s.id } : {}), name, token: s.token } : { name, token: uid('t') };
     });
+  }
+
+  /**
+   * A failed join / claim in words a player can act on (they end in 「再㩒「再試」」: the join screen's button). Host refusals
+   * (`refused`) and errors that already speak Cantonese pass through untouched.
+   */
+  function joinFailure(err) {
+    if (!err || typeof err !== 'object' || err.refused) return err;
+    const type = err.type;
+    let text = null;
+    if (type === 'no-welcome') text = '房主冇回應 — 叫房主開返個畫面（唔好鎖機），再㩒「再試」。';
+    else if (type === 'peer-unavailable') text = '揾唔到呢間房 — 睇下啲骰啱唔啱；冇錯嘅話，叫房主開返個畫面（唔好鎖機），再㩒「再試」。';
+    else if (err.stage === 'signalling' || SIGNAL_ERRORS.has(type)) text = '連唔到連線伺服器 — 睇下部機有冇網絡，再㩒「再試」。';
+    else if (err.stage === 'dial' || type === 'timeout' || type === 'closed') text = '連唔到房主部機 — 叫房主開返個畫面（唔好鎖機）；都唔得就試下轉 Wi-Fi／流動數據，再㩒「再試」。';
+    if (!text) return err;
+    return Object.assign(new Error(text), { type, stage: err.stage, cause: err });
   }
 
   function sendHello() {
@@ -801,10 +837,21 @@ export function createApp(opts = {}) {
 
   function onClientStatus(kind) {
     if (!clientT) return;
-    if (kind === 'online') { if (!state.mySeats.length && !state.claim) setConn('connecting', '入緊房…'); }
-    else if (kind === 'host-gone') { stopClock(); setConn('reconnecting', '揾唔到房主 — 佢可能熄咗個頁面'); }
-    else if (kind === 'offline' || kind === 'reconnecting') { stopClock(); setConn('reconnecting', '同房主斷咗，重連緊…'); }
+    // not seated yet (joining, or asking for a seat back): still 'connecting', in the join screen's words
+    const joining = !state.mySeats.length;
+    if (kind === 'online') { if (joining && !state.claim) setConn('connecting', '入緊房…'); }
+    else if (kind === 'host-gone') { stopClock(); setConn(joining ? 'connecting' : 'reconnecting', joining ? HOST_GONE_JOIN : '揾唔到房主 — 佢可能熄咗個頁面'); }
+    else if (kind === 'offline' || kind === 'reconnecting') { stopClock(); setConn(joining ? 'connecting' : 'reconnecting', joining ? '再試緊…' : '同房主斷咗，重連緊…'); }
     else { stopClock(); setConn('error', '連線出咗問題'); }
+  }
+
+  /** Joining: a try at the host is about to start (ClientNet 'progress'). The join screen shows these words. */
+  function onClientProgress(p) {
+    if (!clientT || state.mySeats.length || !p || typeof p !== 'object') return;
+    const n = Number(p.attempt) || 1;
+    if (p.hostGone) setConn('connecting', HOST_GONE_JOIN);
+    else if (n > 1) setConn('connecting', `連唔到，再試緊（${n}/${Number(p.of) || n}）…`);
+    else setConn('connecting', state.claim ? '問緊房主…' : '連緊房主…');
   }
 
   function openClient(code) {
@@ -814,15 +861,32 @@ export function createApp(opts = {}) {
     t.on('rx', () => { if (clientT === t) lastRx = now(); });
     t.on('message', (msg) => { if (clientT === t) handleMessage(msg); });
     t.on('status', (kind) => { if (clientT === t) onClientStatus(kind); });
+    t.on('progress', (p) => { if (clientT === t) onClientProgress(p); });
     t.on('open', () => { if (clientT === t) onClientOpen(); });
     return t.connect(code);
   }
 
-  /** Wait for `waiter` (a promise settled by a host message), or give up after WELCOME_TIMEOUT. */
-  async function within(waiter) {
+  /** Wait for `waiter` (a promise settled by a host message), or give up after `ms` (an error of type 'no-welcome'). */
+  async function within(waiter, ms = WELCOME_TIMEOUT) {
     let timer;
-    const timeout = new Promise((_, reject) => { timer = T.setTimeout(() => reject(new Error('房主冇回應，等咗好耐')), WELCOME_TIMEOUT); });
+    const timeout = new Promise((_, reject) => {
+      timer = T.setTimeout(() => reject(Object.assign(new Error('房主冇回應，等咗好耐'), { type: 'no-welcome' })), ms);
+    });
     try { await Promise.race([waiter, timeout]); } finally { T.clearTimeout(timer); }
+  }
+
+  /**
+   * The channel is open and the hello on its way: wait for the welcome. None within WELCOME_TIMEOUT → one quiet
+   * re-dial (a new channel says hello again with the same tokens), and a longer wait; then the join fails.
+   */
+  async function awaitWelcome(welcomed, gen) {
+    try { await within(welcomed); return; } catch (err) {
+      if (err?.type !== 'no-welcome' || gen !== generation || !clientT) throw err;
+    }
+    note(`client: no welcome in ${secs(WELCOME_TIMEOUT)} → re-dial`);
+    clientT.reset('no welcome');
+    setConn('connecting', '房主未有回應，再試緊…');   // after reset(): its own 'reconnecting' would say less
+    await within(welcomed, WELCOME_TIMEOUT * 2);
   }
 
   /** Join a room with one or more seats on this device. Resolves once the host has seated us. */
@@ -839,21 +903,24 @@ export function createApp(opts = {}) {
       resetState();
       throw new Error('填返個名先');
     }
+    // before the first dial: every retry (quiet, 再試, the page reopened) says hello with these same tokens
+    store.set(`bgb:seats:${c}`, seatRecs);
     setConn('connecting', `連緊 ${c.split('').join('-')} …`);
     const gen = generation;
     try {
       const welcomed = new Promise((resolve, reject) => { welcomeWaiter = { resolve, reject }; });
       welcomed.catch(() => { /* surfaced through the awaited race below */ });
       await openClient(c);
-      await within(welcomed);
+      await awaitWelcome(welcomed, gen);
       keepAwake(true);
     } catch (err) {
       console.error(err);
       if (gen !== generation) throw err;   // cancelled: the user left or started something else; leave that alone
-      const msg = state.connMessage && state.conn === 'error' ? state.connMessage : (err?.message || '入唔到房 — 睇下啲骰啱唔啱，房主係咪仲開緊個頁面。');
+      const out = joinFailure(err);
+      const msg = state.connMessage && state.conn === 'error' ? state.connMessage : (out?.message || '入唔到房 — 睇下啲骰啱唔啱，房主係咪仲開緊個頁面。');
       teardown();
       setConn('error', msg);
-      throw err;
+      throw out;
     }
   }
 
@@ -886,10 +953,11 @@ export function createApp(opts = {}) {
     } catch (err) {
       console.error(err);
       if (gen !== generation) throw err;   // cancelled meanwhile (取消): nothing of ours left to tear down
-      const msg = state.connMessage && state.conn === 'error' ? state.connMessage : (err?.message || '問唔到房主');
+      const out = joinFailure(err);
+      const msg = state.connMessage && state.conn === 'error' ? state.connMessage : (out?.message || '問唔到房主');
       teardown();
       setConn('error', msg);
-      throw err;
+      throw out;
     }
   }
 
@@ -1032,6 +1100,9 @@ export function createApp(opts = {}) {
       probe(reason);
       return true;
     }
+    // still joining (or asking for a seat back): the page is back, so try now rather than after a pause (iOS
+    // suspends a page whose user went to the chat app for the code, and its signalling socket with it)
+    if (state.mode === 'client' && clientT) clientT.nudge(reason);
     return false;
   }
 
