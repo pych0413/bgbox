@@ -59,7 +59,7 @@
 
 import { HostTransport, ClientTransport, PROTOCOL } from './transport.js?v=1';
 import { hasPeer } from './net.js?v=1';
-import { Room, RESTARTED_NOTICE, ENDED_NOTICE } from './room.js?v=1';
+import { Room, RESTARTED_NOTICE, ENDED_NOTICE, MISFIT_NOTICE } from './room.js?v=1';
 import { createBag } from './bag.js?v=1';
 import { applyInkBatch, emptyInk, normalizeInk } from './session.js?v=1';
 import { cryptoRng } from './engine-kit.js?v=1';
@@ -451,8 +451,12 @@ export function createApp(opts = {}) {
     if (state.mode === 'client') {
       // back after being away (locked, out of range) while the host restarted or ended the game: the room's own notice
       // went to the phones that were there — this one hears it now, once
-      if (was.phase === 'playing' && state.room.phase === 'playing' && state.room.gameNo !== was.gameNo) emit('notice', RESTARTED_NOTICE);
-      else if (was.phase === 'playing' && state.room.phase === 'lobby') emit('notice', ENDED_NOTICE);
+      // — only when the game this phone last saw is the one the host cut short (a normal finish says nothing)
+      const le = state.room.lastEnd;
+      if (was.phase === 'playing' && le && le.gameNo === was.gameNo) {
+        const text = le.kind === 'restart' ? RESTARTED_NOTICE : le.kind === 'misfit' ? MISFIT_NOTICE : le.kind === 'end' ? ENDED_NOTICE : '';
+        if (text) emit('notice', text);
+      }
       seatRecs = seats.map((s) => ({ id: s.id, name: s.name, token: s.token }));
       store.set(`bgb:seats:${state.code}`, seatRecs);
       store.set('bgb:resume', { mode: 'client', code: state.code, savedAt: now(), gameId: state.room.gameId ?? null, phase: state.room.phase });

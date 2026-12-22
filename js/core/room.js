@@ -205,6 +205,7 @@ export class Room {
       this.narrationPref = NARRATION_MODES.includes(snap.narrationPref) ? snap.narrationPref : this.narration.mode;
       this.rev = snap.rev ?? 0;
       this.gameNo = Number(snap.gameNo) || 0;
+      this.lastEnd = isObj(snap.lastEnd) ? { gameNo: Number(snap.lastEnd.gameNo) || 0, kind: String(snap.lastEnd.kind) } : null;
       this.banned = new Set(snap.banned ?? []);
       this.carries = isObj(snap.carries) ? snap.carries : {};
       this.session = null;
@@ -230,6 +231,7 @@ export class Room {
       this.narration = { mode: NARRATION_MODES.includes(o.narrationMode) ? o.narrationMode : 'voice' };
       this.narrationPref = this.narration.mode;   // the host's own choice; a game's meta.narrationDefault overrides it while selected
       this.rev = 0;
+      this.lastEnd = null;        // { gameNo, kind: 'restart'|'end'|'misfit' } of the last game the host cut short
       this.gameNo = 0;            // games begun in this room (a restart mid-game is a new one)
       this.banned = new Set();
       this.carries = {};          // gameId → the last result().carry of that game (anti-streak); host only, never sent
@@ -368,6 +370,9 @@ export class Room {
       phase: this.phase,
       // the games begun so far: a new number while still `playing` = 🔁 重新開始 (the play screen starts afresh)
       gameNo: this.gameNo,
+      // how the last game was cut short (🔁 / 🏠 mid-play): `gameNo` is the game that was stopped, so a phone that was
+      // away can tell whether the game it last saw is the one the host aborted
+      lastEnd: this.lastEnd ? { ...this.lastEnd } : null,
       players: this.players.map((p) => this.#publicPlayer(p)),
       gameId: this.gameId,
       config: clone(this.config),
@@ -1226,7 +1231,12 @@ export class Room {
   restart() {
     if (this.phase === 'results') return this.again();
     if (this.phase !== 'playing') return fail('而家唔係玩緊遊戲');
-    const r = this.#batch(() => this.#dealAgain(true));
+    const aborted = this.gameNo;
+    const r = this.#batch(() => {
+      const res = this.#dealAgain(true);
+      this.lastEnd = { gameNo: aborted, kind: res.ok ? 'restart' : 'misfit' };
+      return res;
+    });
     this.#tellGuests(r.ok ? RESTARTED_NOTICE : MISFIT_NOTICE);
     return r;
   }
@@ -1251,8 +1261,9 @@ export class Room {
   toLobby() {
     if (this.phase === 'lobby') return fail('已經喺大廳');
     const abort = this.phase === 'playing';
+    const aborted = this.gameNo;
     const r = this.#batch(() => {
-      if (abort) this.#abort(); else this.#endSession();
+      if (abort) { this.#abort(); this.lastEnd = { gameNo: aborted, kind: 'end' }; } else this.#endSession();
       this.#promote();
       this.phase = 'lobby';
       this.lobbySince = this.nowFn();
@@ -1690,6 +1701,7 @@ export class Room {
       narrationPref: this.narrationPref,
       rev: this.rev,
       gameNo: this.gameNo,
+      lastEnd: this.lastEnd ? { ...this.lastEnd } : null,
       banned: [...this.banned],
       carries: clone(this.carries),
       timer: this.timer ? { ...this.timer } : null,

@@ -1019,6 +1019,7 @@ test('room: 🏠 toLobby mid-game — the lobby, nothing scored, the table timer
   assert.deepEqual(view.history, []);
   assert.equal(lastTo(sent, 'dev_a', 'notice').text, ENDED_NOTICE);
   assert.equal(lastTo(sent, 'dev_b', 'notice').text, ENDED_NOTICE);
+  assert.deepEqual(view.lastEnd, { gameNo: 1, kind: 'end' }, 'the room records which game was cut short, and how');
   assert.equal(msgsTo(sent, 'dev_host', 'notice').length, 0);
   clock.advance(120_000);                                      // nothing of the stopped game fires
   assert.equal(room.phase, 'lobby');
