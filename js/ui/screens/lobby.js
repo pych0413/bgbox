@@ -7,13 +7,13 @@
 // narrator and Web Audio are primed there, as the very first thing.
 // ============================================================
 
-import { el, dieFace, sig, toast, copyBox } from '../dom.js?v=20261004224709';
-import { sfx, primeAudio } from '../../core/sfx.js?v=20261004224709';
-import { SeatEditor, ConfigForm, Scoreboard, RulesSheet } from '../components/index.js?v=20261004224709';
-import { fits, turnOrderMatters, savedOrderDiffers, presetMatches, narrationChoices } from '../logic.js?v=20261004224709';
+import { el, dieFace, sig, toast, copyBox } from '../dom.js?v=20261222200537';
+import { sfx, primeAudio } from '../../core/sfx.js?v=20261222200537';
+import { SeatEditor, ConfigForm, Scoreboard, RulesSheet } from '../components/index.js?v=20261222200537';
+import { fits, turnOrderMatters, savedOrderDiffers, presetMatches, narrationChoices } from '../logic.js?v=20261222200537';
 
 const ORDER_HINT = '座位次序＝輪流次序，開局前用換位排好';
-import { wantsPreflight } from '../preflight.js?v=20261004224709';
+import { wantsPreflight } from '../preflight.js?v=20261222200537';
 
 const QR_CDN = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
 let qrLoading = null;

@@ -21,10 +21,10 @@
 // and closes whenever the phone changes hands (seat switch, pass gate).
 // ============================================================
 
-import { el, sig } from './dom.js?v=20261004224709';
-import { roleFor, roleParts, teamStyle, hintRoles } from './logic.js?v=20261004224709';
-import { Cover } from './components/Cover.js?v=20261004224709';
-import { openSheet } from './sheet.js?v=20261004224709';
+import { el, sig } from './dom.js?v=20261222200537';
+import { roleFor, roleParts, teamStyle, hintRoles } from './logic.js?v=20261222200537';
+import { Cover } from './components/Cover.js?v=20261222200537';
+import { openSheet } from './sheet.js?v=20261222200537';
 
 /** view.hint may be a string or { text }; anything else is no hint. */
 function hintText(view) {

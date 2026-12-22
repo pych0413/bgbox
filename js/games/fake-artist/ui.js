@@ -23,8 +23,8 @@
 // Flow and wording: docs/games/fake-artist.md.
 // ============================================================
 
-import * as S from './script.js?v=20261004224709';
-import { COUNT_MS, MIN_STROKE_LEN, TALLY_MS, checkEntry, penColor, strokeLength, textLen } from './game.js?v=20261004224709';
+import * as S from './script.js?v=20261222200537';
+import { COUNT_MS, MIN_STROKE_LEN, TALLY_MS, checkEntry, penColor, strokeLength, textLen } from './game.js?v=20261222200537';
 
 const AWAY = '💤 房主當咗你唔喺度。返咗嚟就叫房主加返你。';
 
@@ -81,6 +81,12 @@ export function mount(root, api) {
   const sendT = (action) => (atTable() ? (ctx.tableLocked ? false : api.tableSend?.(action) ?? false) : api.send(action));
   const seatName = (pid, me) => nameOf(pid) + (pid === me && !shared() ? '（你）' : '');
   const dot = (pid, cls = '') => h('span', { class: `fk-dot ${cls}`.trim(), style: `--seat:${pen(pid)}` });
+  // ---- several fakes (config `fakes`): how many is public from the deal; who, once exposed (or at the result) ----
+  const namesOf = (list) => list.map(nameOf).join('、');
+  const fakeN = (v) => v?.fakeCount ?? 1;
+  /** The fakes this view names: the exposed ones during play, all of them on the result (one fake: [fake]). */
+  const shownFakes = (v) => (Array.isArray(v?.fakes) && v.fakes.length ? v.fakes : v?.fake ? [v.fake] : []);
+  const rvFakes = (rv) => (Array.isArray(rv?.fakes) && rv.fakes.length ? rv.fakes : rv?.fake ? [rv.fake] : []);
   /**
    * The players for a VotePanel, each carrying their PEN colour: a stroke's colour is how the table ties it to a
    * person, so the ballot and the tally must use the same colours as the picture (not the lobby colours).
@@ -212,12 +218,16 @@ export function mount(root, api) {
     const m = v.mine;
     if (!m) return null;
     if (m.role === 'question-master') {
-      return { role: '🧑‍🎨 你係出題者', theme: m.theme, word: m.word, note: `假畫家：${nameOf(m.fake)}` };
+      return { role: '🧑‍🎨 你係出題者', theme: m.theme, word: m.word, note: `假畫家：${Array.isArray(m.fakes) ? namesOf(m.fakes) : nameOf(m.fake)}` };
     }
+    // several fakes: a fake never learns who the others are; everybody knows how many there are
+    const n = fakeN(v);
     if (m.role === 'fake') {
-      return { role: '🕶️ 你係假畫家', theme: m.theme, word: '✕', note: '你唔知題目，扮到似識就贏。' };
+      return { role: '🕶️ 你係假畫家', theme: m.theme, word: '✕',
+        note: n > 1 ? `呢局有 ${n} 個假畫家，你唔知其他係邊個。扮到似識就贏。` : '你唔知題目，扮到似識就贏。' };
     }
-    return { role: '🎨 你係真畫家', theme: m.theme, word: m.word, note: '畫到真畫家睇得明，但唔好太明顯。' };
+    return { role: '🎨 你係真畫家', theme: m.theme, word: m.word,
+      note: n > 1 ? `呢局有 ${n} 個假畫家。畫到真畫家睇得明，但唔好太明顯。` : '畫到真畫家睇得明，但唔好太明顯。' };
   }
 
   function makeTimer() {
@@ -641,9 +651,10 @@ export function mount(root, api) {
         const vt = v.vote;
         const second = vt.round === 2;
         // #30: on one phone the ballots go round one by one — nobody says who they picked until the last one is in
+        const n = fakeN(v);
         heading.textContent = shared()
           ? (second ? '平票！再投 — 全部投完先好講' : '投票中 — 全部投完先好講')
-          : second ? '平票！再投一次' : '邊個係假畫家？';
+          : second ? '平票！再投一次' : n > 1 ? `邊個係假畫家？（有 ${n} 個）` : '邊個係假畫家？';
         board?.update(v, c);
         prog.set(vt.done, vt.total);
         if (panel) {
@@ -652,7 +663,8 @@ export function mount(root, api) {
             myVote: vt.myVote, allowAbstain: false, allowChange: false,
             secretChoice: true,                // D6: your phone says 已投 ✓, never whom — a glance learns nothing
             progress: { done: vt.done, total: vt.total },
-            title: second ? '只可以喺平票嘅人入面揀' : '揀你覺得係假畫家嘅人',
+            // several fakes: still one vote each — the N most voted are exposed
+            title: second ? '只可以喺平票嘅人入面揀' : n > 1 ? `有 ${n} 個假畫家：揀你最肯定嘅一個` : '揀你覺得係假畫家嘅人',
             onVote(target) { guard.fire(() => api.send({ type: 'vote', target })); },
           };
           const k = JSON.stringify([props.candidates, props.myVote ?? '-', props.progress, props.title]);
@@ -773,8 +785,9 @@ export function mount(root, api) {
         } else if (vt.countAt == null) {
           heading.textContent = second ? '平票！再一齊指' : '畫完喇！一齊指';
           note.textContent = second
-            ? `只有冇被指嘅人指，只可以指 ${vt.candidates.map(nameOf).join('、')}。準備好就㩒，數到「指」大家同時指。`
-            : '大家睇清楚幅畫，可以傾，唔好講題目。傾完就㩒，數到「指」大家同時指住你覺得係假畫家嘅人。';
+            ? `${fakeN(v) > 1 ? '唔喺平票入面嘅人' : '只有冇被指嘅人'}指，只可以指 ${vt.candidates.map(nameOf).join('、')}。準備好就㩒，數到「指」大家同時指。`
+            : '大家睇清楚幅畫，可以傾，唔好講題目。傾完就㩒，數到「指」大家同時指住你覺得係假畫家嘅人。'
+              + (fakeN(v) > 1 ? `有 ${fakeN(v)} 個假畫家：每人指一個最肯定嘅，票數最高嘅 ${fakeN(v)} 個算被揪出。` : '');
           goBtn.textContent = '▶ 3、2、1，一齊指！';
         } else if (!counted) {
           heading.textContent = '準備…';
@@ -828,12 +841,31 @@ export function mount(root, api) {
         const k = JSON.stringify([r, second]);
         if (k !== key) {
           key = k;
-          const ids = second ? t.round1.top : v.artists;
+          const ids = second ? (t.tied?.length ? t.tied : t.round1.top) : v.artists;
           panel.update({ players: penPlayers(), colorOf: pen, candidates: ids, me: v.me, reveal: { counts: r.counts, top: r.top, votes: r.votes } });
         }
         verdict.classList.toggle('caught', t.caught === true);
         verdict.classList.toggle('escaped', t.caught === false);
         verdict.classList.toggle('revote', t.revote === true);
+        const n = fakeN(v);
+        if (n > 1) {
+          // several fakes: the N most voted are exposed (a tie on the cut by the tie rule); name the fakes among them
+          const ex = shownFakes(v);
+          if (t.revote) verdict.textContent = '⚖️ 平票！其他人喺平票嘅人入面再投一次';
+          else if (ex.length) verdict.textContent = `🎯 揪到假畫家：${namesOf(ex)}！`;
+          else verdict.textContent = r.top.length ? '😏 假畫家全部逃過一劫…' : '🤷 冇人投票，假畫家全部逃過一劫…';
+          const bits = [];
+          if (t.tie && t.tied?.length) {
+            bits.push(t.revote ? `${namesOf(t.tied)} 平票。`
+              : second ? `${namesOf(t.tied)} 平票，再投咗一次。`
+                : t.tieRule === 'escape' ? `${namesOf(t.tied)} 平票：舊版規則當冇揪到。` : `${namesOf(t.tied)} 平票：都算被揪出。`);
+          }
+          if (!t.revote && t.out) bits.push(t.out.length ? `${t.out.length === n ? `票數最高嘅 ${n} 個` : ''}算被揪出：${namesOf(t.out)}。` : '冇人算被揪出。');
+          if (!t.revote && ex.length && ex.length < n) bits.push(`仲有 ${n - ex.length} 個假畫家冇被揪出。`);
+          note.textContent = bits.join('');
+          note.hidden = !note.textContent;
+          return;
+        }
         if (t.revote) verdict.textContent = '⚖️ 平票！冇被指嘅人再投一次';
         else if (t.caught) verdict.textContent = `🎯 揪到假畫家：${nameOf(v.fake)}！`;
         else verdict.textContent = r.top.length ? '😏 假畫家逃過一劫…' : '🤷 冇人投票，假畫家逃過一劫…';
@@ -867,9 +899,80 @@ export function mount(root, api) {
         if (text) submit(text);
       });
       unsure.addEventListener('click', () => submit(''));
-      wrapEl.append(h('p', { class: 'fk-note', text: '你只有一次機會。同詞庫答案一樣就自動啱；唔一樣就由判斷嗰個人決定。' }),
-        h('label', { class: 'fk-field' }, h('span', { text: '你估嘅題目' }), input.el), sendBtn, unsure);
+      const several = (view.guess?.fakes?.length ?? 0) > 1;
+      wrapEl.append(h('p', { class: 'fk-note', text: several
+        ? '你只有一次機會。被揪出嘅假畫家全部打完先會公開；同詞庫答案一樣就自動啱，唔一樣就由判斷嗰個人決定。'
+        : '你只有一次機會。同詞庫答案一樣就自動啱；唔一樣就由判斷嗰個人決定。' }),
+      h('label', { class: 'fk-field' }, h('span', { text: '你估嘅題目' }), input.el), sendBtn, unsure);
       paint = () => { unsure.disabled = guard.busy; };
+    } else if (sub === 'judge' && (view.guess?.fakes?.length ?? 0) > 1) {
+      // several exposed fakes: one row per guess, each with its own two-tap 啱 / 錯 (`fake` names whose guess)
+      const wordEl = h('div', { class: 'fk-judge-word' });
+      const face = h('div', { class: 'fk-judge' }, h('div', { class: 'fk-judge-label', text: '答案係' }), wordEl);
+      const peek = view.mode.guess !== 'typed';
+      const cover = peek ? Cover({ front: face, backArt: '🎴', backLabel: '㩒住睇答案', lockMode: 'none', locked: false }) : null;
+      if (cover) parts.destroy.push(() => cover.destroy());
+      const handed = peek && shared() && !!view.guess?.handOver;
+      const middle = peek && shared() && !handed;
+      const judgeNote = h('p', { class: 'fk-note' });
+      let armed = null;                                      // `${pid}|${correct}`: the first tap of a two-tap verdict
+      let handle = null;
+      const rows = new Map();
+      const tap = (pid, correct) => {
+        const k = `${pid}|${correct}`;
+        if (armed === k) {
+          armed = null;
+          cancel(handle);
+          // each row has its own guard: ruling one guess never locks the next row
+          rows.get(pid)?.guard.fire(() => { api.sfx('lock'); api.send({ type: 'verdict', correct, fake: pid }); });
+          return;
+        }
+        armed = k;
+        api.sfx('tap');
+        rerender();
+        cancel(handle);
+        handle = later(() => { armed = null; rerender(); }, 3000);
+      };
+      const rowsEl = h('div', { class: 'fk-judge-rows' }, ...view.guess.fakes.map((pid) => {
+        const said = h('span', { class: 'fk-judge-said' });
+        const yes = h('button', { class: 'btn btn-primary', type: 'button' });
+        const no = h('button', { class: 'btn btn-danger', type: 'button' });
+        yes.addEventListener('click', () => tap(pid, true));
+        no.addEventListener('click', () => tap(pid, false));
+        const btns = h('div', { class: 'fk-judgebtns' }, yes, no);
+        const done = h('span', { class: 'fk-judge-done' });
+        const row = h('div', { class: 'fk-judge-row', style: `--seat:${pen(pid)}` },
+          h('div', { class: 'fk-judge-who' }, dot(pid), h('strong', { text: nameOf(pid) }), said), btns, done);
+        rows.set(pid, { said, yes, no, btns, done, guard: sendGuard(rerender) });
+        return row;
+      }));
+      if (middle && board) { wrapEl.append(board.el); boardPlaced = true; }
+      wrapEl.append(judgeNote, cover ? h('div', { class: 'fk-judge-peek' }, cover.el) : face, rowsEl);
+      paint = (v) => {
+        const who = namesOf(v.guess.fakes);
+        judgeNote.textContent = handed
+          ? `${nameOf(v.guess.judge)}：${who} 講咗佢哋估嘅題目。㩒住睇答案，再逐個㩒啱或者錯。`
+          : middle
+            ? `部手機擺喺中間俾 ${who} 睇幅畫（答案冚住）；佢哋講完，判斷嗰個先㩒住睇答案，再逐個㩒啱或者錯。`
+            : peek ? '你係判斷嗰個人：㩒住張卡睇答案，唔好俾人望到；逐個判。' : '你係判斷嗰個人：只有你睇到答案；逐個判。';
+        wordEl.textContent = v.guess?.word ?? '';
+        for (const g of v.guess.list ?? []) {
+          const row = rows.get(g.pid);
+          if (!row) continue;
+          const open = g.correct === null;
+          row.said.textContent = g.text ? `估：「${g.text}」` : open && !peek ? '' : open ? '（聽佢講）' : '';
+          row.btns.hidden = !open;
+          row.done.hidden = open;
+          row.done.textContent = g.by === 'away' ? '唔喺度，當估錯' : g.by === 'none' ? '冇答，當估錯'
+            : g.by === 'match' ? '✅ 同答案一樣' : g.correct ? '✅ 啱' : '❌ 錯';
+          row.yes.textContent = armed === `${g.pid}|true` ? '再㩒一下' : '✅ 啱';
+          row.no.textContent = armed === `${g.pid}|false` ? '再㩒一下' : '❌ 錯';
+          row.yes.classList.toggle('armed', armed === `${g.pid}|true`);
+          row.no.classList.toggle('armed', armed === `${g.pid}|false`);
+          row.yes.disabled = row.no.disabled = row.guard.busy;
+        }
+      };
+      parts.destroy.push(() => cancel(handle));
     } else if (sub === 'judge') {                            // I rule on it
       const wordEl = h('div', { class: 'fk-judge-word' });
       const saidEl = h('p', { class: 'fk-note' });
@@ -943,8 +1046,33 @@ export function mount(root, api) {
       });
       wrapEl.append(w.el, handBtn);
       paint = (v) => {
-        w.set(`${nameOf(v.fake)} 望住幅畫，大聲講出佢估嘅題目（得一次機會）。講完就交俾 ${nameOf(v.guess.judge)} 判斷。`);
+        const gs = v.guess.fakes ?? [];
+        w.set(gs.length > 1
+          ? `${namesOf(gs)} 望住幅畫，數三、二、一，一齊大聲講出佢哋估嘅題目（每人得一次機會）。講完就交俾 ${nameOf(v.guess.judge)} 判斷。`
+          : `${nameOf(v.fake)} 望住幅畫，大聲講出佢估嘅題目（得一次機會）。講完就交俾 ${nameOf(v.guess.judge)} 判斷。`);
         handBtn.textContent = `講完 · 交俾 ${nameOf(v.guess.judge)} 判斷`;
+      };
+    } else if ((view.guess?.fakes?.length ?? 0) > 1) {
+      // several exposed fakes: who has sent / what each said / how each was ruled (typed texts only once all are in)
+      const w = waitBlock(sub === 'fake' ? '🎤' : '🤔', '');
+      const listEl = h('div', { class: 'fk-guess-list' });
+      wrapEl.append(w.el, listEl);
+      paint = (v) => {
+        const typed = v.guess?.mode === 'typed';
+        const list = v.guess?.list ?? [];
+        const mine = list.find((g) => g.pid === v.me);
+        const judge = nameOf(v.guess.judge);
+        if (sub === 'fake' && typed && v.guess.stage === 'fake') w.set(`你估咗「${mine?.text ?? ''}」。等其他被揪出嘅假畫家打完先公開…`);
+        else if (sub === 'fake' && !typed) w.set(`你被揪出喇。同其他被揪出嘅假畫家數三、二、一，一齊大聲講出你估嘅題目，等 ${judge} 逐個判。`);
+        else if (typed && v.guess.stage === 'fake') w.set(`${namesOf(v.guess.fakes)} 打緊佢哋估嘅題目，全部打完先公開…`);
+        else w.set(typed ? `等 ${judge} 判斷佢哋估啱唔啱…` : `${namesOf(v.guess.fakes)} 一齊大聲講出佢哋估嘅題目，等 ${judge} 逐個判…`);
+        listEl.replaceChildren(...list.map((g) => {
+          const state = g.correct === true ? (g.by === 'match' ? '✅ 同答案一樣' : '✅ 啱')
+            : g.correct === false ? (g.by === 'away' ? '唔喺度，當估錯' : g.by === 'none' ? '冇答，當估錯' : '❌ 錯')
+              : g.text ? `估：「${g.text}」` : typed && v.guess.stage === 'fake' ? (g.sent ? '已交 ✓' : '打緊…') : '等判斷…';
+          return h('div', { class: 'fk-guess-row', style: `--seat:${pen(g.pid)}` },
+            dot(g.pid), h('strong', { text: nameOf(g.pid) }), h('span', { text: ` ${state}` }));
+        }));
       };
     } else {
       const w = waitBlock(sub === 'fake' ? '🎤' : '🤔', '');
@@ -961,7 +1089,10 @@ export function mount(root, api) {
     return {
       el: wrapEl,
       update(v, c) {
-        banner.textContent = `🕶️ ${nameOf(v.fake)} 係假畫家！有一次機會估題目`;
+        const gs = v.guess?.fakes ?? [];
+        banner.textContent = gs.length > 1
+          ? `🕶️ ${namesOf(gs)} 係假畫家！每人有一次機會估題目`
+          : `🕶️ ${nameOf(v.fake)} 係假畫家！有一次機會估題目`;
         board?.update(v, c);
         paint(v);
       },
@@ -1048,7 +1179,8 @@ export function mount(root, api) {
      * table can still argue 「你點解投阿明？」 after it. Public: every ballot was revealed at the tally.
      */
     function paintVotes(rv, artists) {
-      const k = JSON.stringify([rv.round1, rv.round2, rv.fake]);
+      const fk = rvFakes(rv);                                   // every fake of the round (one fake: [fake])
+      const k = JSON.stringify([rv.round1, rv.round2, fk]);
       if (k === votesKey) return;
       votesKey = k;
       const seatIdx = (pid) => { const i = artists.indexOf(pid); return i < 0 ? 99 : i; };
@@ -1065,7 +1197,7 @@ export function mount(root, api) {
           h('div', { class: 'fk-votes-title', text: title }),
           rows.length ? null : h('div', { class: 'fk-votes-row dim', text: '冇人投票' }),
           ...rows.map(([target, voters]) => h('div', { class: 'fk-votes-row' + ((t.top ?? []).includes(target) ? ' top' : '') },
-            h('span', { class: 'fk-votes-who' }, dot(target), h('strong', { text: nameOf(target) + (target === rv.fake ? ' 🕶️' : '') })),
+            h('span', { class: 'fk-votes-who' }, dot(target), h('strong', { text: nameOf(target) + (fk.includes(target) ? ' 🕶️' : '') })),
             h('span', { class: 'fk-votes-n', text: `${voters.length} 票` }),
             h('span', { class: 'fk-votes-by' }, '← ', ...voters.flatMap((p, i) => [i ? '、' : null, dot(p), ` ${nameOf(p)}`])))),
           t.abstained?.length ? h('div', { class: 'fk-votes-row dim', text: `冇投：${t.abstained.map(nameOf).join('、')}` }) : null);
@@ -1090,18 +1222,20 @@ export function mount(root, api) {
         head.classList.toggle('fake', rv.fakeSide);
         facts.replaceChildren(...[
           h('div', { class: 'fk-fact big' }, h('span', { class: 'fk-fact-label', text: '題目' }), h('strong', { text: rv.word })),
-          h('div', { class: 'fk-fact' }, h('span', { class: 'fk-fact-label', text: '假畫家' }), dot(rv.fake), h('strong', { text: nameOf(rv.fake) })),
+          h('div', { class: 'fk-fact' }, h('span', { class: 'fk-fact-label', text: '假畫家' }),
+            ...rvFakes(rv).flatMap((p, i) => [i ? h('span', { text: '、' }) : null, dot(p), h('strong', { text: nameOf(p) })]).filter(Boolean)),
           rv.qm ? h('div', { class: 'fk-fact' }, h('span', { class: 'fk-fact-label', text: '出題者' }), dot(rv.qm), h('strong', { text: nameOf(rv.qm) })) : null,
         ].filter(Boolean));
 
         const artists = v.artists;
         if (board) board.update(v, c, { ink: inkFor(c, artists) });
-        const lk = JSON.stringify([artists, hl, rv.fake]);
+        const fk = rvFakes(rv);
+        const lk = JSON.stringify([artists, hl, fk]);
         if (lk !== legendKey) {
           legendKey = lk;
           legend.replaceChildren(...artists.map((pid) => {
             const b = h('button', { class: 'fk-legend-chip' + (hl === pid ? ' on' : ''), type: 'button', style: `--seat:${pen(pid)}`, 'aria-pressed': hl === pid ? 'true' : 'false' },
-              dot(pid), h('span', { text: nameOf(pid) + (pid === rv.fake ? ' 🕶️' : '') }));
+              dot(pid), h('span', { text: nameOf(pid) + (fk.includes(pid) ? ' 🕶️' : '') }));
             b.addEventListener('click', () => { api.sfx('tap'); hl = hl === pid ? null : pid; rerender(); });
             return b;
           }));
@@ -1180,7 +1314,7 @@ export function mount(root, api) {
     if (v.phase === 'guess' || v.phase === 'judge') {
       if (v.guess?.canGuess) return 'guess';
       if (v.guess?.canJudge) return 'judge';
-      return v.me && v.me === v.fake ? 'fake' : 'watch';
+      return v.me && shownFakes(v).includes(v.me) ? 'fake' : 'watch';      // an exposed fake (several: any of them)
     }
     return role;
   }

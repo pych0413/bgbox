@@ -253,6 +253,12 @@ game). Host-only `idle` — connected seats the table has waited on for stallMs 
   winner. `result.spectators: [pid]` names seats that did not play (a human moderator): they get no
   `played` / `wins` / `points` for that game. `result.carry` is stored per game id for the next game of the
   same kind (`engine.setup({ carry })`) and is never part of `lastResult`.
+- **Restart / end mid-game (real play).** The host's ⋯ ends with 🔁 重新開始 · 🏠 結束遊戲，返大廳 (two taps each).
+  `room.restart()` deals the same game, settings and table again (a table that no longer fits lands in the lobby:
+  `{ ok: false, lobby: true }`); `room.toLobby()` ends it. The game just stops: nothing scored, no history line, its
+  timers, the table timer and the clock hold gone. A new room-view `gameNo` while `playing` makes every phone drop the
+  old deal and the shell mount a fresh play screen; guests get a `notice` toast (房主重新開始咗 / 房主結束咗遊戲; a
+  phone that was away gets it from its next welcome), and a remote `act` older than the new game's first views is refused.
 - **Late join.** Lobby: normal. Mid-game: spectator (table view) until the next game.
 - **Disconnect.** The seat is kept. If the engine is *blocked on that seat* (`engine.blocking`, §4) for longer
   than `stallMs` (config, default 45 s; the clock restarts whenever the game state changes), the host sees
@@ -284,6 +290,18 @@ game). Host-only `idle` — connected seats the table has waited on for stallMs 
   lobby-grace clock for that time), and it rejoins the signalling server at once under the same code. Transient
   PeerJS errors never end a client's retries — only a host `reject` or leaving does. `app.connLog()` keeps the last
   40 connection events (UTC, no tokens) for ⚙️ 連線記錄.
+- **Joining** (Dec 2026 real play: 「啱啱入去有啲難 link，要開幾次」). The first connect makes up to 3 quiet tries (a dial
+  gives up after 10 s; a signalling socket that never opened, broke, or a dial that hung gets a **fresh Peer** next
+  try) and waits up to 45 s for a host that is not on the signalling server (`peer-unavailable`: its phone locked or
+  the page refreshing — those waits use up no try). The join screen shows each step (連緊房主… / 連唔到，再試緊（2/3）… /
+  揾唔到房主 — 叫房主開返個畫面…) with 取消; a failure is worded for one 「🔄 再試」 button that keeps the code and the
+  name, and `?r=<code>` stays in the address bar while the join screen is up, so a refresh comes back to it. A new
+  seat's hello **brings its own token** (stored on the phone before the first dial; the host adopts a well-formed one
+  nobody holds), so any retry — a re-dial, 再試, the page reopened — lands in the seat its first hello made; a seat
+  still pending (never welcomed) retried under a corrected name is renamed in the lobby. No welcome within 12 s → one
+  re-dial. The free openrelay.metered.ca TURN relay is gone (its DNS answers 192.0.2.1 / 100::1) and was removed: the
+  ICE list is STUN only. A phone behind a carrier-grade / symmetric NAT needs a real TURN relay, which takes an account
+  with a TURN provider (its credentials would sit in this public page) — the owner's call, not made yet.
 - **Host refresh.** Snapshot of the room + session to localStorage on every change,
   restored under the same room code (v1 behaviour, kept).
 - Every room/session change → per-device messages (§8).
@@ -519,7 +537,7 @@ Client → host
 
 | t | payload | notes |
 |---|---|---|
-| `hello` | `{ v: 2, build, deviceId, seats: [{ name, token? }] }` | one device may register several seats |
+| `hello` | `{ v: 2, build, deviceId, seats: [{ name, token? }] }` | one device may register several seats; a new seat brings a token of its own (the host adopts it if well-formed and unused), so a retried join lands in the same seat |
 | `claim` | `{ v: 2, build, deviceId, pid }` | lost token: ask for an offline seat back; the host approves |
 | `act` | `{ pid, action, rev, id? }` | `pid` must belong to the sender's device; `id` → `ack` |
 | `ink` | `{ pid, stroke, pts, end?, color?, width?, eraser? } \| { pid, op }` | canvas stream, see §11 |
@@ -749,6 +767,7 @@ app.state = {
                                                       // a single-seat phone always has its seat
   room: {
     phase: 'lobby' | 'playing' | 'results',
+    gameNo: 0,                       // games begun in this room; a new one while still playing = 🔁 restart (§5)
     players: [{ id, name, seat, color, connected, deviceId, isHost, spectator,
                 offlineSince, keep, dropAt }],             // seat order, spectators last
     gameId: 'spyfall' | null, config: {}, configSummary: [''], configValid: { ok, message, warnings },
@@ -838,6 +857,7 @@ app.results.toLobby()
 
 // host controls — all return booleans, false when not the host (or not playing)
 app.hostCtl.pause(); app.hostCtl.resume(); app.hostCtl.next(); app.hostCtl.autoAct(pid)
+app.hostCtl.restart() / endGame() → { ok, message, lobby? }   // 🔁 / 🏠 mid-game (§5): speech stops first; not booleans
 app.hostCtl.voidRound()            // dispatches '@void-round' (§4): true iff the engine changed state; false if it
                                    // does not support it, the game is paused, or it is not playing — the UI toasts
                                    // engine.canVoid's message, else 「呢個遊戲唔支援呢輪作廢」
@@ -1159,6 +1179,7 @@ room.selectGame(id) → Promise<{ ok, message }>        // loads module + banks,
 room.setConfig(cfg) · moveSeat(pid, index) · setColor(deviceId, pid, color) · addSeat(deviceId, name) · removeSeat(deviceId, pid)
 room.kick(pid) · keepSeat(pid, keep) · applySavedOrder() · approveClaim(pid) · rejectClaim(pid)
 room.start() → { ok, message, warnings? }  ·  room.again()  ·  room.toLobby()   // toLobby also aborts a running game (nothing scored)
+room.restart() → { ok, message, lobby? }    // 🔁 mid-game (= again() on the results); room.gameNo; guests get a `notice` (§5)
 room.act(deviceId, pid, action) → bool          // the seat's own device only; '@…' types and > 8 KB refused; `seats` keeps
                                                 // only that device's own playing seats, `table` becomes a boolean (§7.1)
 room.ink(deviceId, pid, payload) → bool

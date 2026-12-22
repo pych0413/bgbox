@@ -129,6 +129,21 @@
 .uc-row-out { grid-column: 3; justify-self: end; color: var(--text-dim); font-size: .75rem; }
 .uc-row.is-out .uc-row-name { opacity: .75; }
 
+/* ---------- 換題: a quiet control under the word card, and the notice after a swap ---------- */
+.uc-swap { display: grid; justify-items: center; margin-top: .375rem; }
+.uc .uc-swap-btn {
+  background: transparent; border: 1px dashed var(--line); color: var(--text-dim); font-weight: 500;
+}
+.uc .uc-swap-btn.armed { border-style: solid; border-color: var(--accent); color: var(--text); }
+.uc-swap-note { font-size: .75rem; }
+.uc-swapped {
+  display: grid; gap: .125rem; justify-items: center; text-align: center;
+  padding: .625rem .75rem; border-radius: var(--radius); border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-2));
+}
+.uc-swapped strong { font-size: 1.0625rem; }
+.uc-swapped span { color: var(--text-dim); font-size: .8125rem; }
+
 /* ---------- 睇返我個詞 ---------- */
 .uc-word { display: grid; gap: .625rem; justify-items: center; }
 .uc-wordtoggle { width: 100%; }

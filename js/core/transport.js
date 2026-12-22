@@ -20,7 +20,7 @@
 // (the Room caps actions at 8 KB and ink batches at 400 points).
 // ============================================================
 
-import { HostNet, ClientNet } from './net.js?v=20261004224709';
+import { HostNet, ClientNet } from './net.js?v=20261222200537';
 
 export const PROTOCOL = 2;
 
@@ -132,6 +132,7 @@ export class HostTransport extends Emitter {
  *   'rx' ()                   any wire message arrived, chunk parts included — the host is alive (heartbeat)
  *   'open' ()                 data channel open — fires on every (re)connect, so say hello again
  *   'status' (kind, err?)     'online' | 'offline' | 'reconnecting' | 'host-gone' | 'error'
+ *   'progress' ({ attempt, of, hostGone })   joining only: a try at the host is about to start (net.js ClientNet)
  */
 export class ClientTransport extends Emitter {
   constructor(net = null, opts = {}) {
@@ -148,9 +149,13 @@ export class ClientTransport extends Emitter {
     });
     net.on('open', () => { unpack.reset(); this.emit('open'); });
     net.on('status', (kind, err) => this.emit('status', kind, err));
+    net.on('progress', (p) => this.emit('progress', p));
   }
 
-  /** Resolves once the channel is open (the 'open' event has already fired by then). */
+  /**
+   * Resolves once the channel is open (the 'open' event has already fired by then). The net makes a few quiet tries
+   * first (and waits a while for a host that is not there yet); a rejection is after all of them.
+   */
   connect(code) { return this.net.connect(code); }
 
   send(msg) { return this.net.send(msg); }

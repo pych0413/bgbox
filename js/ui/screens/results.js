@@ -15,11 +15,11 @@
 //    navigator.share (iOS only allows it inside a real tap).
 // ============================================================
 
-import { el, sig, toast } from '../dom.js?v=20261004224709';
-import { sfx } from '../../core/sfx.js?v=20261004224709';
-import { Scoreboard, Canvas } from '../components/index.js?v=20261004224709';
-import { resultSections, sectionsOpen, pictureFileName, resultHero, confettiSet } from '../logic.js?v=20261004224709';
-import { paintStrokes } from '../ink.js?v=20261004224709';
+import { el, sig, toast } from '../dom.js?v=20261222200537';
+import { sfx } from '../../core/sfx.js?v=20261222200537';
+import { Scoreboard, Canvas } from '../components/index.js?v=20261222200537';
+import { resultSections, sectionsOpen, pictureFileName, resultHero, confettiSet } from '../logic.js?v=20261222200537';
+import { paintStrokes } from '../ink.js?v=20261222200537';
 
 const PNG_PX = 1080;              // the picture itself; a strip underneath says what and when
 const PNG_FOOTER = 96;
@@ -138,7 +138,7 @@ export function mountResults(sh) {
       ...sections.map((s, i) => (s.title === null
         ? list(s.lines)
         : el('details', { class: 'results-sec', open: open[i] },
-          el('summary', {}, el('span', { text: s.title }), el('small', { text: `${s.lines.length}` })),
+          el('summary', {}, el('span', { text: s.title }), el('small', { text: `${s.lines.length} 行` })),
           list(s.lines)))));
   }
 

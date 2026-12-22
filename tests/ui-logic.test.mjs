@@ -8,7 +8,7 @@ import {
   savedOrderDiffers, savedGroupNames, presetMatches,
   scoreboardMode, resultHero, confettiSet, turnBadge, skipNeedsConfirm, SKIP_CONFIRM, recentFolds,
   nightChrome, NIGHT_WORDS, hintRoleText, focusSig, walkOrder, gateSubtitle, narrationChoices,
-  openStepChip, tableConfirmText, TABLE_CONFIRM, hintRoles,
+  openStepChip, tableConfirmText, TABLE_CONFIRM, hintRoles, RESTART_CONFIRM, END_GAME_CONFIRM, gameEndToast, screenInstance,
 } from '../js/ui/logic.js';
 import { paintStrokes, PAPER } from '../js/ui/ink.js';
 import { isIOS, motionWords, motionDeviceName } from '../js/core/shake.js';
@@ -164,10 +164,10 @@ test('ui: results — { h } and 「── 標題 ──」 lines start sections;
 });
 
 test('ui: turn-order games get the 「座位次序＝輪流次序」 lobby hint; meta.turnOrder overrides the list', () => {
-  for (const id of ['undercover', 'spyfall', '9upper', 'avalon', 'werewolf', 'fake-artist', 'draw-guess']) {
+  for (const id of ['undercover', 'spyfall', '9upper', 'avalon', 'werewolf', 'fake-artist', 'draw-guess', 'true-artist']) {
     assert.equal(turnOrderMatters(id, {}), true, id);
   }
-  assert.ok(TURN_ORDER_GAMES.length === 7);
+  assert.ok(TURN_ORDER_GAMES.length === 8);
   assert.equal(turnOrderMatters('cheese-thief', {}), false);
   assert.equal(turnOrderMatters('custom', undefined), false);
   assert.equal(turnOrderMatters('custom', { turnOrder: true }), true, 'a game can opt in');
@@ -1036,6 +1036,118 @@ test('ui #9: 呢輪作廢 says why not (engine.canVoid) without arming; ⏭ that
   }));
 });
 
+// ---------- 🔁 重新開始 / 🏠 結束遊戲 (real play: 「可以有重開/退出遊戲功能」) ----------
+
+test('ui 🔁 🏠: gameEndToast words the host\'s own toast; screenInstance gives the play screen one instance per game', () => {
+  assert.equal(gameEndToast('restart', { ok: true, message: '' }), '🔁 重新開始咗 — 重新派過');
+  assert.equal(gameEndToast('end', { ok: true, message: '' }), '🏠 返咗大廳');
+  assert.equal(gameEndToast('restart', { ok: false, message: '返咗大廳：最多 5 個人（而家 6）', lobby: true }), '🏠 返咗大廳：最多 5 個人（而家 6）',
+    'a table that no longer fits: the core\'s reason');
+  assert.equal(gameEndToast('restart', { ok: false, lobby: true }), '🏠 人數唔夾，返咗大廳');
+  assert.equal(gameEndToast('end', { ok: false, message: '淨係房主先做到呢樣' }), '淨係房主先做到呢樣');
+  assert.equal(gameEndToast('restart', null), '而家重新開始唔到', 'no answer at all (an older core)');
+  assert.equal(gameEndToast('end', undefined), '而家結束唔到');
+  assert.equal(screenInstance('play', { gameNo: 3 }), 'play#3');
+  assert.notEqual(screenInstance('play', { gameNo: 4 }), screenInstance('play', { gameNo: 3 }), 'a restart is a new play screen');
+  assert.equal(screenInstance('play', null), 'play#0', 'a core without gameNo: one play screen, as before');
+  assert.equal(screenInstance('lobby', { gameNo: 3 }), 'lobby');
+  assert.equal(screenInstance('results', { gameNo: 3 }), 'results');
+  for (const t of [RESTART_CONFIRM, END_GAME_CONFIRM]) {
+    assert.ok(t.includes('唔計') && !t.includes('\n'), 'the armed row says, in one line, that this game is not scored');
+  }
+});
+
+test('ui 🔁 🏠: the host\'s ⋯ has 重新開始 · 結束遊戲 in their own section at the foot of the host block — two taps each, also paused; a guest has none', async () => {
+  await withDom(async ({ dom }, clock) => withRaf(async () => {
+    const res = { restart: { ok: true, message: '' }, end: { ok: true, message: '' } };
+    const ph = await playPhone(dom, clock, {
+      st: { views: { p1: { phase: 'vote', title: '投票' } }, room: { idle: [{ pid: 'p3', since: 1 }] } },
+      hostCtl: {
+        restart: () => { ph.calls.push('restart'); return res.restart; },
+        endGame: () => { ph.calls.push('end'); return res.end; },
+      },
+    });
+    ph.openMenu();
+    const rows = findAll(ph.menu(), (n) => n.tag === 'button' || n.cls.has('sec')).map((n) => n.textContent);
+    const at = (t) => rows.findIndex((l) => l.includes(t));
+    assert.ok(at('呢局遊戲') > at('💤 標記缺席…') && at('呢局遊戲') > at('🤖 代 大熊 做'), `below the host's other rows: ${rows.join(' | ')}`);
+    assert.equal(at('🔁 重新開始'), at('呢局遊戲') + 1, 'their own small section');
+    assert.equal(at('🏠 結束遊戲，返大廳'), at('呢局遊戲') + 2);
+    assert.ok(at('🏠 結束遊戲，返大廳') < at('💡 提示：而家要做咩'), 'still in the host block, above 其他');
+
+    // 🔁: the first tap arms in place, the second within ~3 s restarts
+    tap(btnWith(ph.menu(), '🔁 重新開始'));
+    assert.deepEqual(ph.calls, [], 'the first tap only arms');
+    assert.ok(btnWith(ph.menu(), '再㩒一次：重新開始？呢局唔計'), 'armed in place, the menu still open');
+    ph.screen.update(ph.st);
+    assert.ok(btnWith(ph.menu(), '再㩒一次：重新開始？呢局唔計'), 'a state update keeps the armed row');
+    clock.advance(600);
+    tap(btnWith(ph.menu(), '再㩒一次：重新開始？呢局唔計'));
+    assert.deepEqual(ph.calls, ['restart']);
+    assert.equal(ph.toastText(), '🔁 重新開始咗 — 重新派過');
+
+    // 🏠: the same two taps
+    clock.advance(4000);
+    ph.openMenu();
+    tap(btnWith(ph.menu(), '🏠 結束遊戲，返大廳'));
+    assert.deepEqual(ph.calls, ['restart']);
+    clock.advance(600);
+    tap(btnWith(ph.menu(), '再㩒一次：結束遊戲？呢局唔計'));
+    assert.deepEqual(ph.calls, ['restart', 'end']);
+    assert.equal(ph.toastText(), '🏠 返咗大廳');
+
+    // a table that no longer fits went to the lobby: the toast says why
+    clock.advance(4000);
+    res.restart = { ok: false, message: '返咗大廳：最多 5 個人（而家 6）', lobby: true };
+    ph.openMenu();
+    tap(btnWith(ph.menu(), '🔁 重新開始'));
+    clock.advance(600);
+    tap(btnWith(ph.menu(), '再㩒一次：重新開始？'));
+    assert.equal(ph.toastText(), '🏠 返咗大廳：最多 5 個人（而家 6）');
+
+    // paused: a stuck game is exactly when 🔁 is wanted (unlike 呢輪作廢, it is not refused)
+    clock.advance(4000);
+    res.restart = { ok: true, message: '' };
+    ph.st.room.paused = true;
+    ph.screen.update(ph.st);
+    ph.openMenu();
+    tap(btnWith(ph.menu(), '🔁 重新開始'));
+    clock.advance(600);
+    tap(btnWith(ph.menu(), '再㩒一次：重新開始？'));
+    assert.deepEqual(ph.calls, ['restart', 'end', 'restart', 'restart']);
+    ph.screen.destroy();
+
+    // a guest's ⋯ has neither (only its own 🚪 離開房間)
+    const guest = await playPhone(dom, clock, { seat: 'p2', st: { views: { p2: { phase: 'vote' } } } });
+    guest.openMenu();
+    assert.ok(!btnWith(guest.menu(), '🔁 重新開始') && !btnWith(guest.menu(), '🏠 結束遊戲'));
+    assert.ok(!guest.menu().textContent.includes('呢局遊戲'));
+    assert.ok(btnWith(guest.menu(), '🚪 離開房間'));
+    guest.screen.destroy();
+  }));
+});
+
+test('ui 🔁 🏠 §7.1: on one phone (local, the whole table on it) the host block — 🔁 / 🏠 included — is in ⋯ and works the same', async () => {
+  await withDom(async ({ dom }, clock) => withRaf(async () => {
+    const seats = ['p1', 'p2', 'p3'];
+    const ph = await playPhone(dom, clock, {
+      st: {
+        mode: 'local', isHost: true, mySeats: seats, activeSeat: null,
+        views: Object.fromEntries(seats.map((pid) => [pid, { phase: 'talk', title: '傾偈' }])), table: { phase: 'talk', title: '傾偈' },
+        room: { singleDevice: true },
+      },
+      hostCtl: { restart: () => { ph.calls.push('restart'); return { ok: true, message: '' }; } },
+    });
+    ph.openMenu();
+    assert.ok(!ph.menu().textContent.includes('連線（'), 'one phone: no connection list');
+    tap(btnWith(ph.menu(), '🔁 重新開始'));
+    clock.advance(600);
+    tap(btnWith(ph.menu(), '再㩒一次：重新開始？'));
+    assert.deepEqual(ph.calls, ['restart']);
+    ph.screen.destroy();
+  }));
+});
+
 test('ui #3: 📋 複製連結 — when the clipboard refuses, the link shows in the page, selected; no native prompt', async () => {
   await withDom(async ({ dom }) => {
     const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -1717,6 +1829,8 @@ test('§7.1 re-run logic: openStepChip (#6), tableConfirmText (#2), hintRoles (#
   assert.equal(openStepChip('小美', '發言'), '📱 枱中間 — 小美 講緊');
   assert.equal(openStepChip('小美', '遺言'), '📱 枱中間 — 小美 講緊');
   assert.equal(openStepChip('大熊', '揀隊員'), '📱 枱中間 — 大熊 揀緊');
+  assert.equal(openStepChip('阿明', '揀真畫家'), '📱 枱中間 — 阿明 揀緊');
+  assert.equal(openStepChip('阿明', '小美 講緊'), '📱 枱中間 — 阿明 揸機 · 小美 講緊');
   assert.equal(openStepChip('阿珍', ''), '📱 枱中間 — 輪到 阿珍');
   assert.equal(openStepChip('阿珍'), '📱 枱中間 — 輪到 阿珍');
   assert.equal(tableConfirmText('再㩒一次：開始投票？'), '開始投票？', 'the arm adds 「再㩒一次：」 itself');

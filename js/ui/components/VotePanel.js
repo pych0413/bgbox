@@ -33,8 +33,8 @@
 // between press and release (#15).
 // ============================================================
 
-import { el, sig } from '../dom.js?v=20261004224709';
-import { sfx } from '../../core/sfx.js?v=20261004224709';
+import { el, sig } from '../dom.js?v=20261222200537';
+import { sfx } from '../../core/sfx.js?v=20261222200537';
 
 const ABSTAIN = '@abstain';
 

@@ -29,8 +29,8 @@
 // Only api.components (Cover, Timer, Canvas) and plain DOM are used.
 // ============================================================
 
-import * as S from './script.js?v=20261004224709';
-import { maskAnswer } from './judge.js?v=20261004224709';
+import * as S from './script.js?v=20261222200537';
+import { maskAnswer } from './judge.js?v=20261222200537';
 
 function h(tag, attrs = {}, ...kids) {
   const n = document.createElement(tag);

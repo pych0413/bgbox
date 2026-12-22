@@ -16,10 +16,10 @@
 // `color` / `teamLabel` itself.
 // ============================================================
 
-import { el, sig } from '../dom.js?v=20261004224709';
-import { teamStyle } from '../logic.js?v=20261004224709';
-import { sfx } from '../../core/sfx.js?v=20261004224709';
-import { Cover } from './Cover.js?v=20261004224709';
+import { el, sig } from '../dom.js?v=20261222200537';
+import { teamStyle } from '../logic.js?v=20261222200537';
+import { sfx } from '../../core/sfx.js?v=20261222200537';
+import { Cover } from './Cover.js?v=20261222200537';
 
 export { teamStyle };
 

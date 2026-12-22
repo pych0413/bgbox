@@ -32,7 +32,7 @@
 // state.list is the PUBLIC location list (name, emoji, category only).
 // ============================================================
 
-import { HOST, ACT, pick, rint, sample, shuffle, seatOrder, nextSeat } from '../../core/engine-kit.js?v=20261004224709';
+import { HOST, ACT, pick, rint, sample, shuffle, seatOrder, nextSeat } from '../../core/engine-kit.js?v=20261222200537';
 
 // D4 host actions (the literals, so this engine does not depend on engine-kit having them)
 const ABSENT = ACT.ABSENT ?? '@absent';

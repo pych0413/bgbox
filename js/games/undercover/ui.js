@@ -9,11 +9,13 @@
 // The word card and the guess box live as long as their screen, so a half-peeked
 // card or half-typed guess survives every update; a screen is rebuilt only when
 // the step itself changes (its `key`).
+// 換題 (`view.swap`): a two-tap 「🔄 唔識呢個詞？換題」 rides along under the word card (deal screen and the 睇返我個詞
+// panel) while a swap is open; when one lands the deal screen comes back with 「🔄 新題目！再睇一次張牌」.
 //
 // The phases and the wording: docs/games/undercover.md.
 // ============================================================
 
-import { el, restartAnim } from '../../ui/dom.js?v=20261004224709';
+import { el, restartAnim } from '../../ui/dom.js?v=20261222200537';
 
 const ROLE = {
   civilian: { emoji: '🧑', name: '平民' },
@@ -36,6 +38,20 @@ const CARD_TEXT = {
   refused: '詞語卡鎖咗，要自己解鎖',
   aria: '㩒住睇詞語',
 };
+/**
+ * 換題 (player feedback): a small control under the word card, two taps (arm, then confirm), from the deal until the
+ * first vote. The same control on every seat's card — the white card's too, or its absence would be a tell.
+ */
+const SWAP = {
+  label: '🔄 唔識呢個詞？換題',
+  ask: '換新題目？',                                   // armed: 「再㩒一次：換新題目？」
+  used: '今局換題次數用晒（最多 3 次）',
+  refused: '而家換唔到題目',
+  news: '🔄 新題目！再睇一次張牌',
+  missed: '🔄 換咗新題目，你個詞唔同咗！㩒 🃏 睇返我個詞',   // round 1 is on and this seat never looked (private, view.me.newWord)
+  why: '有人唔識個詞，換咗新題目。',
+};
+const ARM_MS = 3000;               // the fallback arm (no api.confirm) lasts this long
 
 export function mount(root, api) {
   const C = api.components;
@@ -48,13 +64,23 @@ export function mount(root, api) {
   let relaxedShown = false;
   let locked = false;                // the word card's lock
   let wordOpen = false;              // the 睇返我個詞 panel
+  let seenSwaps = null;              // 換題: the swap count last painted (null = nothing painted yet)
+  let swapPending = null;            // the swap count a confirmed 換題 was sent on, until the view moves on
 
   // ---------- page skeleton ----------
   const counts = el('p', { class: 'uc-counts' });
   const seatsBox = el('div', { class: 'uc-seats', role: 'list' });
   const body = el('div', { class: 'uc-body' });
   const wordBox = el('div', { class: 'uc-word' });
-  const page = el('div', { class: 'uc' }, counts, seatsBox, body, wordBox);
+  // 換題 missed (the host skipped the deal / marked the seat absent through it): a banner until the seat has looked
+  const missedBtn = el('button', { class: 'btn btn-sm uc-missed-btn', type: 'button' }, '記住喇');
+  const missedBox = el('div', { class: 'uc-swapped uc-missed', role: 'status' }, el('strong', {}, SWAP.missed), missedBtn);
+  missedBox.hidden = true;
+  missedBtn.addEventListener('click', () => {
+    sfx('tap');
+    api.send({ type: 'ready', at: view?.swap?.n ?? 0 });
+  });
+  const page = el('div', { class: 'uc' }, counts, seatsBox, body, missedBox, wordBox);
   root.replaceChildren(page);
 
   // ---------- helpers ----------
@@ -139,7 +165,66 @@ export function mount(root, api) {
     locked = !locked;
     paintCard();
   });
-  const cardBox = el('div', { class: 'uc-card' }, card.el, lockBtn);
+  // 換題 lives with the card (it moves with it: the deal screen, the 睇返我個詞 panel), so it is only ever on a seat's
+  // own word-card screen — never on the table screen of a shared phone
+  const swapBtn = el('button', { class: 'btn btn-ghost btn-sm uc-swap-btn', type: 'button' }, SWAP.label);
+  const swapNote = el('p', { class: 'uc-note uc-swap-note' }, SWAP.used);
+  const swapRow = el('div', { class: 'uc-swap' }, swapBtn, swapNote);
+  const cardBox = el('div', { class: 'uc-card' }, card.el, lockBtn, swapRow);
+  let swapArmed = false;             // the fallback arm (a shell without api.confirm)
+  let swapArmTimer = null;
+  let swapArmedOn = null;            // the swap count the first tap was made on
+  let swapRetry = null;
+
+  /** Arm-then-confirm: the shell's two taps (api.confirm, 「再㩒一次：換新題目？」), else the same thing here. */
+  function swapConfirmed() {
+    if (typeof api.confirm === 'function') return api.confirm(SWAP.ask, swapBtn, { key: 'uc-swap' }) === true;
+    clearTimeout(swapArmTimer);
+    if (swapArmed) { disarmSwap(); return true; }
+    swapArmed = true;
+    swapBtn.textContent = `再㩒一次：${SWAP.ask}`;
+    swapArmTimer = setTimeout(disarmSwap, ARM_MS);
+    return false;
+  }
+  function disarmSwap() {
+    clearTimeout(swapArmTimer);
+    if (swapArmed) { swapArmed = false; swapBtn.textContent = SWAP.label; }
+  }
+
+  swapBtn.addEventListener('click', () => {
+    const sw = view?.swap;
+    if (!sw?.open || swapPending !== null || !view?.me) return;
+    sfx('tap');
+    if (!swapConfirmed()) { swapArmedOn = sw.n; return; }
+    // an arm made before somebody else's swap landed is not a yes to swapping the NEW word too
+    if (swapArmedOn !== sw.n) { swapArmedOn = null; return; }
+    swapArmedOn = null;
+    const at = sw.n;
+    swapPending = at;
+    paintSwap();
+    clearTimeout(swapRetry);
+    swapRetry = setTimeout(() => { if (swapPending === at) { swapPending = null; paintSwap(); } }, RETRY_MS);
+    const settle = (ok) => {
+      if (ok !== false || swapPending !== at) return;
+      swapPending = null;                       // refused (limit, window, nothing new in the bank, paused): say so
+      paintSwap();
+      api.toast?.(SWAP.refused);
+    };
+    Promise.resolve(api.send({ type: 'swap', at })).then(settle, () => settle(false));
+  });
+
+  /** The 換題 control under the card: while a swap can be asked for; 「用晒」 once the 3 are gone (still round 1). */
+  function paintSwap() {
+    const v = view;
+    const sw = v?.swap;
+    const me = v?.me;
+    const inWindow = !!v && ['deal', 'speak', 'discuss'].includes(v.phase) && !(v.history?.length);
+    const mine = !!me && !away(me.id);
+    swapBtn.hidden = !(mine && sw?.open);
+    swapBtn.disabled = swapPending !== null;
+    swapNote.hidden = !(mine && inWindow && sw && !sw.open && sw.left === 0);
+    swapRow.hidden = swapBtn.hidden && swapNote.hidden;
+  }
 
   function refuseLocked(e) {
     const cover = card.cover?.el;
@@ -204,27 +289,38 @@ export function mount(root, api) {
   function dealScreen() {
     // the card's own hint already says how to peek (「㩒住先睇到，放手即刻冚返」): say it once
     const lead = el('p', { class: 'uc-lead', text: '睇清楚你個詞，記住就㩒「記住喇」。' });
+    // 換題: every phone flips to the deal again with this notice — it never says who asked
+    const news = el('div', { class: 'uc-swapped', role: 'status' });
+    news.hidden = true;
     const slot = el('div', { class: 'uc-cardslot' });
     const action = el('div', { class: 'uc-action' });
     const note = el('p', { class: 'uc-note' });
     const status = el('p', { class: 'uc-status' });
-    const box = el('section', { class: 'uc-screen' }, el('h2', { class: 'uc-title', text: atTable() ? '睇詞語' : '你嘅詞語' }), lead, slot, action, status, note);
+    const box = el('section', { class: 'uc-screen' }, el('h2', { class: 'uc-title', text: atTable() ? '睇詞語' : '你嘅詞語' }), news, lead, slot, action, status, note);
     let readyShown = null;
 
     function remember() {
       locked = true;                        // lock the card the moment you are done with it
       sfx('lock');
       paintCard();
-      api.send({ type: 'ready' });
+      // `at`: a 記住喇 made on the old word is not counted for a new one that landed meanwhile (換題)
+      api.send({ type: 'ready', at: view?.swap?.n ?? 0 });
     }
 
     return {
       el: box,
       update(v) {
         const me = v.me;
+        const swapped = (v.swap?.n ?? 0) > 0;
+        news.hidden = !swapped;
+        if (swapped && !news.children.length) {
+          news.append(el('strong', {}, me ? SWAP.news : '🔄 換咗新題目'), el('span', {}, SWAP.why));
+        }
         slot.hidden = !me;
         if (!me) {
-          lead.textContent = atTable() ? '部手機逐個傳：輪到嘅人睇自己個詞。' : '大家逐個睇緊自己嘅詞語，你係旁觀者。';
+          lead.textContent = atTable()
+            ? (swapped ? '部手機逐個傳：輪到嘅人再睇一次自己個詞。' : '部手機逐個傳：輪到嘅人睇自己個詞。')
+            : '大家逐個睇緊自己嘅詞語，你係旁觀者。';
           action.replaceChildren();
           note.textContent = '';
         } else {
@@ -236,6 +332,7 @@ export function mount(root, api) {
               : me.ready ? el('p', { class: 'uc-done' }, '✓ 你已經記住咗') : button('記住喇 ✓', remember));
           }
           lead.hidden = me.ready;
+          if (swapped) lead.textContent = '睇清楚你個新詞，記住就㩒「記住喇」。';
           note.textContent = me.ready
             ? '想再睇一次？㩒 🔓 解鎖，睇完記得再鎖返。'
             : '記住之後張卡會自動鎖住，唔怕隔離個人㩒到。';
@@ -635,7 +732,7 @@ export function mount(root, api) {
 
   function screenKey(v) {
     switch (v.phase) {
-      case 'deal': return 'deal';
+      case 'deal': return `deal:${v.swap?.n ?? 0}`;      // a 換題 during the deal builds it afresh
       case 'speak': return `speak:${v.round}:${v.speak.kind}`;
       case 'discuss': return `discuss:${v.round}`;
       case 'vote': return `vote:${v.round}:${v.vote.kind}:${v.history.length}`;
@@ -737,6 +834,16 @@ export function mount(root, api) {
   function render() {
     if (!view) return;
     const v = view;
+    // 換題 landed: the new word is one hold away (the card unlocks, the 睇返我個詞 panel shuts), one sound for everybody
+    const swaps = v.swap?.n ?? 0;
+    if (seenSwaps !== null && swaps > seenSwaps) {
+      locked = false;
+      wordOpen = false;
+      swapPending = null;
+      disarmSwap();
+      sfx('deal');
+    }
+    seenSwaps = swaps;
     const key = screenKey(v);
     if (!screen || screen.key !== key) {
       const prev = screen;
@@ -751,8 +858,10 @@ export function mount(root, api) {
     }
     paintHeader(v);
     paintCard();
+    paintSwap();
     screen.update(v, ctx);
     paintWordPanel(v);
+    missedBox.hidden = !(v.me?.newWord && !away(v.me.id));
 
     const step = v.phase === 'speak' ? v.speak.id : null;
     if (step && step !== lastSpeakStep && isMe(v.speak.pid)) sfx('join');           // your turn
@@ -770,6 +879,8 @@ export function mount(root, api) {
     destroy() {
       screen?.destroy();
       screen = null;
+      clearTimeout(swapArmTimer);
+      clearTimeout(swapRetry);
       card.destroy();
       root.replaceChildren();
     },

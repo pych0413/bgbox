@@ -17,8 +17,8 @@
 // 「唔計輸贏」).
 // ============================================================
 
-import { el, sig } from '../dom.js?v=20261004224709';
-import { rankRows, scoreboardMode } from '../logic.js?v=20261004224709';
+import { el, sig } from '../dom.js?v=20261222200537';
+import { rankRows, scoreboardMode } from '../logic.js?v=20261222200537';
 
 const MEDAL = { 1: '🥇', 2: '🥈', 3: '🥉' };
 

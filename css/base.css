@@ -979,6 +979,8 @@ button.game-card:active { transform: scale(.97); }
 .play-name { min-width: 0; line-height: 1.25; }
 .play-name b { display: block; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .play-name small { display: block; font-size: .75rem; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* with the 輪到你 pill the subtitle wraps instead of cutting the name to 「阿聰 …」 */
+.play-name small:has(.turn-badge) { white-space: normal; overflow: visible; text-overflow: clip; }
 .play-tools { display: flex; gap: .3125rem; flex: none; }
 .play-tools .icon-btn { width: 2.25rem; height: 2.375rem; font-size: 1.0625rem; }
 .seat-row { display: flex; align-items: stretch; gap: .5rem; margin: 0 0 .75rem; }

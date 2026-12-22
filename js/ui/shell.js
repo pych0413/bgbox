@@ -10,6 +10,8 @@
 // { el, update(state), destroy() }; the router swaps controllers when the
 // target screen changes and otherwise just calls update(), so a half-typed
 // name, an open palette or a playing game UI is never rebuilt by an echo.
+// The play screen is one per GAME (logic.screenInstance, room view `gameNo`):
+// a 🔁 重新開始 mid-play swaps in a fresh one, nothing of the last deal kept.
 //
 // Contract notes (DESIGN §15):
 //  - `startShell(app, root)` takes a third, optional argument { narrator }.
@@ -31,19 +33,20 @@
 //    the same thing as a safety net. The connection bar pushes the page down (body.has-netbar, #4).
 // ============================================================
 
-import { el, toast, confirmTap, installConfirmShim } from './dom.js?v=20261004224709';
-import { lsGet, lsSet, keepAwake, isRoomCode } from '../core/util.js?v=20261004224709';
-import * as sfxMod from '../core/sfx.js?v=20261004224709';
-import { createTableTimer } from './timer.js?v=20261004224709';
-import { createNightDim } from './night.js?v=20261004224709';
-import { createStatus } from './status.js?v=20261004224709';
-import { openSettings, applyTextSize } from './settings.js?v=20261004224709';
-import { openPreflight } from './preflight.js?v=20261004224709';
-import { mountHome, mountLocalSetup, mountConnecting } from './screens/home.js?v=20261004224709';
-import { mountJoin } from './screens/join.js?v=20261004224709';
-import { mountLobby } from './screens/lobby.js?v=20261004224709';
-import { mountPlay } from './screens/play.js?v=20261004224709';
-import { mountResults } from './screens/results.js?v=20261004224709';
+import { el, toast, confirmTap, installConfirmShim } from './dom.js?v=20261222200537';
+import { lsGet, lsSet, keepAwake, isRoomCode } from '../core/util.js?v=20261222200537';
+import * as sfxMod from '../core/sfx.js?v=20261222200537';
+import { createTableTimer } from './timer.js?v=20261222200537';
+import { createNightDim } from './night.js?v=20261222200537';
+import { createStatus } from './status.js?v=20261222200537';
+import { openSettings, applyTextSize } from './settings.js?v=20261222200537';
+import { openPreflight } from './preflight.js?v=20261222200537';
+import { screenInstance } from './logic.js?v=20261222200537';
+import { mountHome, mountLocalSetup, mountConnecting } from './screens/home.js?v=20261222200537';
+import { mountJoin } from './screens/join.js?v=20261222200537';
+import { mountLobby } from './screens/lobby.js?v=20261222200537';
+import { mountPlay } from './screens/play.js?v=20261222200537';
+import { mountResults } from './screens/results.js?v=20261222200537';
 
 const MUTE_KEY = 'ct:muted';             // v1 key, so the preference survives the upgrade
 const NARR_KEY = 'bgb:narr';
@@ -54,7 +57,7 @@ const NAME_KEY = 'ct:name';              // v1 key; per identity (app.prefs) so 
 const ACCENTS = {
   'cheese-thief': '#f5c518', onuw: '#8b7bff', werewolf: '#e4573d', avalon: '#4aa3ff',
   undercover: '#4ec97a', spyfall: '#2dd4bf', 'fake-artist': '#f472b6', 'draw-guess': '#fb923c',
-  '9upper': '#c084fc', custom: '#2dd4bf',
+  '9upper': '#c084fc', 'true-artist': '#38bdf8', custom: '#2dd4bf',
 };
 
 const { sfx, setMuted, primeAudio } = sfxMod;
@@ -68,7 +71,7 @@ const silentNarrator = () => ({
 async function loadRegistry(app) {
   if (Array.isArray(app.games)) return app.games;
   try {
-    const m = await import('../games/registry.js?v=20261004224709');
+    const m = await import('../games/registry.js?v=20261222200537');
     return Array.isArray(m.GAMES) ? m.GAMES : [];
   } catch (err) {
     console.warn('[shell] games/registry.js not available', err);
@@ -274,15 +277,15 @@ export async function startShell(app, root, opts = {}) {
   let current = null;
   let queued = false;
 
-  function mount(key) {
+  function mount(key, inst) {
     try {
       const ctl = MOUNT[key](sh);
-      current = { key, ctl };
+      current = { key, inst, ctl };
       host.replaceChildren(ctl.el);
       window.scrollTo(0, 0);
     } catch (err) {
       console.error(`[shell] cannot mount ${key}`, err);
-      current = { key, ctl: { el: errorCard(`${key} 畫面出咗事`, err), update() {}, destroy() {} } };
+      current = { key, inst, ctl: { el: errorCard(`${key} 畫面出咗事`, err), update() {}, destroy() {} } };
       host.replaceChildren(current.ctl.el);
     }
   }
@@ -290,7 +293,9 @@ export async function startShell(app, root, opts = {}) {
   function render() {
     const st = app.state;
     const key = screenKey(st);
-    if (!current || current.key !== key) {
+    // the play screen is one per game: 🔁 重新開始 (a new room.gameNo, still playing) mounts a fresh one (cameFrom 'play')
+    const inst = screenInstance(key, st.room);
+    if (!current || current.inst !== inst) {
       try { current?.ctl.destroy(); } catch (err) { console.error(err); }
       soundButtons.clear();   // the old screen's buttons die with it
       sh.timer.forgetScreen();
@@ -299,7 +304,7 @@ export async function startShell(app, root, opts = {}) {
       // leaving the room altogether: no clock may keep ringing or covering the screen
       if (!st.mode) sh.timer.reset();
       sh.cameFrom = current?.key ?? null;
-      mount(key);
+      mount(key, inst);
     }
     try { current.ctl.update(st); } catch (err) { console.error(`[shell] ${key}.update failed`, err); }
     chrome(st);

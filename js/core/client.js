@@ -40,6 +40,11 @@
 //   state.hostActions / hostCtl.hostAction(i, label)   the game's own host buttons (engine.hostActions)
 //   state.waiting               host: the engine's focus names some seat (or an eyes-closed step) right now
 //   connLog()                   the last ~40 connection events as `<UTC ISO> text` lines (⚙️ 連線記錄); no tokens
+//   hostCtl.restart() / endGame()   🔁 重新開始 / 🏠 結束遊戲，返大廳 mid-game → { ok, message, lobby? }; the speech
+//                               stops first. Every phone follows the room: a new state.room.gameNo while still
+//                               playing = a fresh deal (the last deal's views, pictures and speech are dropped at once),
+//                               and the guests get the room's notice (房主重新開始咗 / 房主結束咗遊戲) as a toast — a
+//                               guest that was away (locked) gets the same words from its next welcome instead
 //
 // Liveness (iOS locks phones and suspends pages; a dead DataChannel often never says 'close'):
 //   client  a seated device pings every PING_MS while in a room — every reply (and every other message) is
@@ -50,16 +55,23 @@
 //   host    net.js times out silent phones; on the way back from hidden every phone gets a fresh window
 //           (HostTransport.resume) and offline lobby seats do not lose the time this page was away
 //           (room.hostBack). The signalling server is rejoined at once (same code).
+//
+// Joining (Dec 2026, 「有時要開幾次條 link」): ClientNet.connect makes the quiet tries (net.js); its 'progress'
+// becomes state.connMessage (連緊房主… / 連唔到，再試緊（2/3）… / 揾唔到房主 — 叫房主開返個畫面…), which the join
+// screen shows. join() stores the hello's seat tokens BEFORE the first dial — a new seat brings a token of its
+// own, which the host adopts — so any retry (a re-dial, 再試, the page reopened) lands in the seat its first hello
+// made. No welcome within WELCOME_TIMEOUT → one re-dial, then a failure worded for 「再試」 (joinFailure); host
+// refusals carry `refused` (再試 would hear the same answer). A page that comes back mid-join tries again now.
 // ============================================================
 
-import { HostTransport, ClientTransport, PROTOCOL } from './transport.js?v=20261004224709';
-import { hasPeer } from './net.js?v=20261004224709';
-import { Room } from './room.js?v=20261004224709';
-import { createBag } from './bag.js?v=20261004224709';
-import { applyInkBatch, emptyInk, normalizeInk } from './session.js?v=20261004224709';
-import { cryptoRng } from './engine-kit.js?v=20261004224709';
-import { makeStore, uid, keepAwake, isRoomCode, connLog as pageLog } from './util.js?v=20261004224709';
-import { GAMES } from '../games/registry.js?v=20261004224709';
+import { HostTransport, ClientTransport, PROTOCOL } from './transport.js?v=20261222200537';
+import { hasPeer, isFatalPeerError } from './net.js?v=20261222200537';
+import { Room, RESTARTED_NOTICE, ENDED_NOTICE, MISFIT_NOTICE } from './room.js?v=20261222200537';
+import { createBag } from './bag.js?v=20261222200537';
+import { applyInkBatch, emptyInk, normalizeInk } from './session.js?v=20261222200537';
+import { cryptoRng } from './engine-kit.js?v=20261222200537';
+import { makeStore, uid, keepAwake, isRoomCode, connLog as pageLog } from './util.js?v=20261222200537';
+import { GAMES } from '../games/registry.js?v=20261222200537';
 
 const RESUME_TTL = 8 * 60 * 60 * 1000;     // a night of games
 const WELCOME_TIMEOUT = 12_000;
@@ -73,10 +85,13 @@ const SNAP_SOFT_MAX = 1_500_000;           // JSON chars; past this the drawing 
 const PICTURES_MAX = 24;                   // earlier pictures kept for the results screen's keepsake
 const NOT_HOST = { ok: false, message: '淨係房主先做到呢樣' };
 const NO_PEER = '多部手機玩要上網 — 連線元件載入唔到。冇網絡可以揀「一部手機玩」。';
+const HOST_GONE_JOIN = '揾唔到房主 — 啲骰啱唔啱？啱就叫房主開返個畫面、唔好鎖機。等緊佢…';
+/** PeerJS error types that mean "the signalling server", not the host. */
+const SIGNAL_ERRORS = new Set(['network', 'server-error', 'socket-error', 'socket-closed', 'disconnected', 'unavailable-id']);
 
 function emptyRoom() {
   return {
-    phase: 'lobby', players: [], gameId: null, config: {}, configSummary: [],
+    phase: 'lobby', gameNo: 0, players: [], gameId: null, config: {}, configSummary: [],
     configValid: { ok: false, message: '未揀遊戲', warnings: [] },
     scoreboard: {}, history: [], narration: { mode: 'voice' }, paused: false,
     stalled: [], idle: [], lastResult: null, loading: null,
@@ -390,9 +405,27 @@ export function createApp(opts = {}) {
 
   function applyRoom(r) {
     const wasPlaying = state.room.phase === 'playing';
+    const lastGame = state.room.gameNo;
     state.room = { ...emptyRoom(), ...r };
+    const playing = state.room.phase === 'playing';
+    // 🔁 重新開始: still playing, but a new game (room view `gameNo`). The last deal's views go at once — the new ones
+    // follow in the next message — so no screen ever shows (or acts on) the old deal under the new game's number
+    const restarted = wasPlaying && playing && state.room.gameNo !== lastGame;
+    if (restarted) {
+      state.views = {};
+      state.table = null;
+      state.focus = null;
+      state.canInk = [];
+      state.cue = null;
+      state.hostActions = [];
+      state.waiting = false;
+    }
+    // a guest's phone never narrates, but whatever it was saying belonged to the game that just stopped
+    if (wasPlaying && (!playing || restarted) && state.mode === 'client') {
+      try { narrator?.cancel?.(); } catch { /* narrator is optional garnish */ }
+    }
     // a new game began: the last one's souvenir pictures are history (its blank inkSync came first)
-    if (state.room.phase === 'playing' && !wasPlaying && state.pictures.length) state.pictures = [];
+    if (playing && (!wasPlaying || restarted) && state.pictures.length) state.pictures = [];
     const mode = state.room.narration?.mode ?? 'voice';
     if (state.narration.mode !== mode) setNarration({ mode });
     if (isHostish()) {
@@ -422,9 +455,18 @@ export function createApp(opts = {}) {
     const seats = Array.isArray(msg.seats) ? msg.seats : [];
     state.mySeats = seats.map((s) => s.id);
     ensureActive();
+    const was = { phase: state.room.phase, gameNo: state.room.gameNo };
     applyRoom(msg.room);
     applyViews(msg.views, { fresh: true });
     if (state.mode === 'client') {
+      // back after being away (locked, out of range) while the host restarted or ended the game: the room's own notice
+      // went to the phones that were there — this one hears it now, once
+      // — only when the game this phone last saw is the one the host cut short (a normal finish says nothing)
+      const le = state.room.lastEnd;
+      if (was.phase === 'playing' && le && le.gameNo === was.gameNo) {
+        const text = le.kind === 'restart' ? RESTARTED_NOTICE : le.kind === 'misfit' ? MISFIT_NOTICE : le.kind === 'end' ? ENDED_NOTICE : '';
+        if (text) emit('notice', text);
+      }
       seatRecs = seats.map((s) => ({ id: s.id, name: s.name, token: s.token }));
       store.set(`bgb:seats:${state.code}`, seatRecs);
       store.set('bgb:resume', { mode: 'client', code: state.code, savedAt: now(), gameId: state.room.gameId ?? null, phase: state.room.phase });
@@ -520,9 +562,10 @@ export function createApp(opts = {}) {
     try { t?.close(); } catch { /* already gone */ }
     state.claim = null;
     setConn('error', reason);
-    welcomeWaiter?.reject(new Error(reason));
+    // `refused`: the host said no (or the builds differ) — 再試 as it is would only hear the same answer
+    welcomeWaiter?.reject(Object.assign(new Error(reason), { refused: true }));
     welcomeWaiter = null;
-    claimWaiter?.reject(new Error(reason));
+    claimWaiter?.reject(Object.assign(new Error(reason), { refused: true }));
     claimWaiter = null;
   }
 
@@ -766,15 +809,43 @@ export function createApp(opts = {}) {
     setConn('online');
   }
 
+  /**
+   * The seats this device says hello with. A seat this phone already has in the room goes by its token; a NEW seat
+   * brings a token of its own (the host adopts it, room.js #hello), stored before the first dial — so a retry
+   * whose first hello did get through (the welcome was lost, the channel died, 再試, the page reopened) lands back
+   * in that same seat instead of meeting 「已經有人叫…」 or leaving a ghost. A still-pending seat (never welcomed: no
+   * id) retried under a corrected name keeps its token, and the host renames it in the lobby.
+   */
   function buildHelloSeats(code, names) {
     const saved = store.get(`bgb:seats:${code}`, []);
     const savedList = Array.isArray(saved) ? saved.filter((s) => s && typeof s.token === 'string') : [];
     const want = names.map((n) => String(n ?? '').trim()).filter(Boolean);
     if (!want.length) return savedList.map((s) => ({ id: s.id, name: s.name, token: s.token }));
+    const pending = savedList.length === 1 && !savedList[0].id ? savedList[0] : null;
+    if (pending && want.length === 1 && pending.name !== want[0]) return [{ name: want[0], token: pending.token }];
     return want.map((name) => {
       const s = savedList.find((x) => x.name === name);
-      return s ? { id: s.id, name, token: s.token } : { name };
+      return s ? { ...(s.id ? { id: s.id } : {}), name, token: s.token } : { name, token: uid('t') };
     });
+  }
+
+  /**
+   * A failed join / claim in words a player can act on (they end in 「再㩒「再試」」: the join screen's button). Host refusals
+   * (`refused`) and errors that already speak Cantonese pass through untouched.
+   */
+  function joinFailure(err, { resume = false } = {}) {
+    if (!err || typeof err !== 'object' || err.refused) return err;
+    const type = err.type;
+    const again = resume ? '再㩒「入房」' : '再㩒「再試」';
+    let text = null;
+    let fatal = false;
+    if (isFatalPeerError(err)) { text = '呢個 browser 用唔到連線 — 轉用 Safari 或 Chrome 開返條連結。'; fatal = true; }
+    else if (type === 'no-welcome') text = '房主冇回應 — 叫房主開返個畫面（唔好鎖機），' + again + '。';
+    else if (type === 'peer-unavailable' || err.hostGone) text = '揾唔到呢間房 — 睇下啲骰啱唔啱；冇錯嘅話，叫房主開返個畫面（唔好鎖機），' + again + '。';
+    else if (err.stage === 'signalling' || SIGNAL_ERRORS.has(type)) text = '連唔到連線伺服器 — 睇下部機有冇網絡，' + again + '。';
+    else if (err.stage === 'dial' || type === 'timeout' || type === 'closed') text = '連唔到房主部機 — 叫房主開返個畫面（唔好鎖機）；都唔得就試下轉 Wi-Fi／流動數據，' + again + '。';
+    if (!text) return err;
+    return Object.assign(new Error(text), { type, stage: err.stage, cause: err, ...(fatal ? { fatal: true } : {}) });
   }
 
   function sendHello() {
@@ -801,10 +872,21 @@ export function createApp(opts = {}) {
 
   function onClientStatus(kind) {
     if (!clientT) return;
-    if (kind === 'online') { if (!state.mySeats.length && !state.claim) setConn('connecting', '入緊房…'); }
-    else if (kind === 'host-gone') { stopClock(); setConn('reconnecting', '揾唔到房主 — 佢可能熄咗個頁面'); }
-    else if (kind === 'offline' || kind === 'reconnecting') { stopClock(); setConn('reconnecting', '同房主斷咗，重連緊…'); }
+    // not seated yet (joining, or asking for a seat back): still 'connecting', in the join screen's words
+    const joining = !state.mySeats.length;
+    if (kind === 'online') { if (joining && !state.claim) setConn('connecting', '入緊房…'); }
+    else if (kind === 'host-gone') { stopClock(); setConn(joining ? 'connecting' : 'reconnecting', joining ? HOST_GONE_JOIN : '揾唔到房主 — 佢可能熄咗個頁面'); }
+    else if (kind === 'offline' || kind === 'reconnecting') { stopClock(); setConn(joining ? 'connecting' : 'reconnecting', joining ? '再試緊…' : '同房主斷咗，重連緊…'); }
     else { stopClock(); setConn('error', '連線出咗問題'); }
+  }
+
+  /** Joining: a try at the host is about to start (ClientNet 'progress'). The join screen shows these words. */
+  function onClientProgress(p) {
+    if (!clientT || state.mySeats.length || !p || typeof p !== 'object') return;
+    const n = Number(p.attempt) || 1;
+    if (p.hostGone) setConn('connecting', HOST_GONE_JOIN);
+    else if (n > 1) setConn('connecting', `連唔到，再試緊（${n}/${Number(p.of) || n}）…`);
+    else setConn('connecting', state.claim ? '問緊房主…' : '連緊房主…');
   }
 
   function openClient(code) {
@@ -814,19 +896,36 @@ export function createApp(opts = {}) {
     t.on('rx', () => { if (clientT === t) lastRx = now(); });
     t.on('message', (msg) => { if (clientT === t) handleMessage(msg); });
     t.on('status', (kind) => { if (clientT === t) onClientStatus(kind); });
+    t.on('progress', (p) => { if (clientT === t) onClientProgress(p); });
     t.on('open', () => { if (clientT === t) onClientOpen(); });
     return t.connect(code);
   }
 
-  /** Wait for `waiter` (a promise settled by a host message), or give up after WELCOME_TIMEOUT. */
-  async function within(waiter) {
+  /** Wait for `waiter` (a promise settled by a host message), or give up after `ms` (an error of type 'no-welcome'). */
+  async function within(waiter, ms = WELCOME_TIMEOUT) {
     let timer;
-    const timeout = new Promise((_, reject) => { timer = T.setTimeout(() => reject(new Error('房主冇回應，等咗好耐')), WELCOME_TIMEOUT); });
+    const timeout = new Promise((_, reject) => {
+      timer = T.setTimeout(() => reject(Object.assign(new Error('房主冇回應，等咗好耐'), { type: 'no-welcome' })), ms);
+    });
     try { await Promise.race([waiter, timeout]); } finally { T.clearTimeout(timer); }
   }
 
+  /**
+   * The channel is open and the hello on its way: wait for the welcome. None within WELCOME_TIMEOUT → one quiet
+   * re-dial (a new channel says hello again with the same tokens), and a longer wait; then the join fails.
+   */
+  async function awaitWelcome(welcomed, gen) {
+    try { await within(welcomed); return; } catch (err) {
+      if (err?.type !== 'no-welcome' || gen !== generation || !clientT) throw err;
+    }
+    note(`client: no welcome in ${secs(WELCOME_TIMEOUT)} → re-dial`);
+    clientT.reset('no welcome');
+    setConn('connecting', '房主未有回應，再試緊…');   // after reset(): its own 'reconnecting' would say less
+    await within(welcomed, WELCOME_TIMEOUT * 2);
+  }
+
   /** Join a room with one or more seats on this device. Resolves once the host has seated us. */
-  async function join(code, { names = [] } = {}) {
+  async function join(code, { names = [], resume = false } = {}) {
     const c = String(code ?? '').trim();
     if (!isRoomCode(c)) throw new Error('房間號碼係 4 粒骰（1-6）');
     if (!makeClientNet && !hasPeer()) { teardown(); setConn('error', NO_PEER); throw noNetwork(); }
@@ -839,21 +938,24 @@ export function createApp(opts = {}) {
       resetState();
       throw new Error('填返個名先');
     }
+    // before the first dial: every retry (quiet, 再試, the page reopened) says hello with these same tokens
+    store.set(`bgb:seats:${c}`, seatRecs);
     setConn('connecting', `連緊 ${c.split('').join('-')} …`);
     const gen = generation;
     try {
       const welcomed = new Promise((resolve, reject) => { welcomeWaiter = { resolve, reject }; });
       welcomed.catch(() => { /* surfaced through the awaited race below */ });
       await openClient(c);
-      await within(welcomed);
+      await awaitWelcome(welcomed, gen);
       keepAwake(true);
     } catch (err) {
       console.error(err);
       if (gen !== generation) throw err;   // cancelled: the user left or started something else; leave that alone
-      const msg = state.connMessage && state.conn === 'error' ? state.connMessage : (err?.message || '入唔到房 — 睇下啲骰啱唔啱，房主係咪仲開緊個頁面。');
+      const out = joinFailure(err, { resume });
+      const msg = state.connMessage && state.conn === 'error' ? state.connMessage : (out?.message || '入唔到房 — 睇下啲骰啱唔啱，房主係咪仲開緊個頁面。');
       teardown();
       setConn('error', msg);
-      throw err;
+      throw out;
     }
   }
 
@@ -886,10 +988,11 @@ export function createApp(opts = {}) {
     } catch (err) {
       console.error(err);
       if (gen !== generation) throw err;   // cancelled meanwhile (取消): nothing of ours left to tear down
-      const msg = state.connMessage && state.conn === 'error' ? state.connMessage : (err?.message || '問唔到房主');
+      const out = joinFailure(err);
+      const msg = state.connMessage && state.conn === 'error' ? state.connMessage : (out?.message || '問唔到房主');
       teardown();
       setConn('error', msg);
-      throw err;
+      throw out;
     }
   }
 
@@ -905,7 +1008,7 @@ export function createApp(opts = {}) {
       if (!isRoomCode(r.code)) return false;
       const saved = store.get(`bgb:seats:${r.code}`, []);
       if (!Array.isArray(saved) || !saved.length) return false;
-      await join(r.code, { names: [] });
+      await join(r.code, { names: [], resume: true });
       return true;
     }
 
@@ -1032,6 +1135,9 @@ export function createApp(opts = {}) {
       probe(reason);
       return true;
     }
+    // still joining (or asking for a seat back): the page is back, so try now rather than after a pause (iOS
+    // suspends a page whose user went to the chat app for the code, and its signalling socket with it)
+    if (state.mode === 'client' && clientT) clientT.nudge(reason);
     return false;
   }
 
@@ -1186,6 +1292,24 @@ export function createApp(opts = {}) {
       return room.next();
     },
     autoAct(pid) { return isHostish() ? room.autoAct(pid) : false; },
+    /**
+     * 🔁 重新開始 (⋯ while playing; = 再玩一局 on the results screen) → { ok, message, lobby? }: the same game, settings
+     * and table, a fresh deal; the game cut short scores nothing. `lobby: true` = the table no longer fits the game,
+     * so the room went to the lobby instead (`message` says why). The tap may start the new game's first line (iOS).
+     */
+    restart() {
+      narrator?.prime?.();
+      if (!isHostish()) return NOT_HOST;
+      narrationStop();            // the old line, and its pending cueDone, must not reach the new deal
+      room.onePhoneNarration();   // U1 (§7.1)
+      return room.restart();
+    },
+    /** 🏠 結束遊戲，返大廳 (⋯ while playing) → { ok, message }: the game stops where it is, nothing scored. */
+    endGame() {
+      if (!isHostish()) return NOT_HOST;
+      narrationStop();
+      return room.toLobby();
+    },
     /** One of the game's own host buttons (state.hostActions[k]): pass its `i` and `label`. */
     hostAction(i, label) { return isHostish() ? room.hostAction(i, label) : false; },
     /** `@void-round`: engines that support it discard the current round (a phone died); others ignore it → false. */

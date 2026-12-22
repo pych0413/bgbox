@@ -130,6 +130,13 @@
 .fk-judgebtns { display: grid; grid-template-columns: 1fr 1fr; gap: .625rem; }
 .fk-judgebtns .btn { margin-bottom: 0; }
 .fk-judgebtns .btn.armed { box-shadow: 0 0 0 2px var(--accent); }
+/* several fakes: one row per exposed fake's guess (the judge rules each), and the table's list of who has guessed */
+.fk-judge-rows, .fk-guess-list { display: grid; gap: .5rem; }
+.fk-judge-row { display: grid; gap: .375rem; padding: .625rem .75rem; border: 1px solid var(--line); border-left: 4px solid var(--seat, var(--line)); border-radius: var(--radius-lg); background: var(--surface); }
+.fk-judge-who { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
+.fk-judge-said { color: var(--text-dim); font-size: .875rem; }
+.fk-judge-done { font-weight: 700; }
+.fk-guess-row { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; font-size: .9375rem; }
 
 /* ---------- result ---------- */
 
