@@ -693,3 +693,51 @@ test('ClientNet.connect: after "no host", a dial that just times out (the server
   assert.equal(c.result, 'ok');
   c.net.close();
 });
+
+test('ClientNet.connect: a peer-unavailable followed by silent dials until CONNECT_MS still ends as "host gone" (a mistyped code asks to check the dice)', async () => {
+  const c = joining('6666');
+  await settle();
+  c.world.peers[0].emit('error', { type: 'peer-unavailable' });
+  for (let t = 0; t < CONNECT_MS + 2 * DIAL_TIMEOUT_MS && c.result === null; t += 500) await run(c.clock, 500, 500);
+  assert.ok(c.result instanceof Error, 'gave up');
+  assert.equal(c.result.hostGone, true);
+  c.net.close();
+});
+
+test('join e2e: a browser without WebRTC (browser-incompatible) is told so and offered no 再試', async () => {
+  const t = await joinTable();
+  const make = t.world.makePeer;
+  const clock = t.clock;
+  const phone = createApp({
+    timers: clock, now: clock.now, storage: new Map(),
+    makeClientNet: () => new ClientNet({ timers: clock, now: clock.now, makePeer: (...a) => { const p = make(...a); clock.setTimeout(() => p.emit('error', { type: 'browser-incompatible' }), 10); return p; } }),
+  });
+  const quiet = console.error; console.error = () => {};
+  let err = null;
+  try {
+    const p = phone.join(t.code, { names: ['阿花'] }).catch((e) => { err = e; });
+    for (let i = 0; i < 40 && !err; i++) { await run(clock, 250, 250); }
+    await p;
+  } finally { console.error = quiet; }
+  assert.ok(err, 'failed');
+  assert.equal(err.fatal, true);
+  assert.match(err.message, /Safari/);
+  assert.doesNotMatch(err.message, /再試/);
+  t.host.leave();
+});
+
+test('join e2e: a mistyped code (no host, silent dials) ends with the check-the-dice wording', async () => {
+  const t = await joinTable();
+  const wrong = t.code === '1111' ? '2222' : '1111';
+  const quiet = console.error; console.error = () => {};
+  let err = null;
+  try {
+    const p = t.phone.join(wrong, { names: ['阿花'] }).catch((e) => { err = e; });
+    for (let i = 0; i < 400 && !err; i++) await run(t.clock, 500, 500);
+    await p;
+  } finally { console.error = quiet; }
+  assert.ok(err, 'failed');
+  assert.match(err.message, /骰/);
+  assert.match(err.message, /再試/);
+  t.host.leave();
+});

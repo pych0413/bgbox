@@ -424,7 +424,11 @@ export class ClientNet extends Emitter {
           hostGone = err?.type === 'peer-unavailable' || (hostGone && err?.type === 'timeout' && err?.stage === 'dial');
           if (!hostGone) failed += 1;
           this.log(`client: join try failed (${why(err)}) ${hostGone ? '— no host under that code yet' : `${failed}/${CONNECT_TRIES}`}`);
-          if (failed >= CONNECT_TRIES || this.now() - t0 >= CONNECT_MS) throw err;
+          if (failed >= CONNECT_TRIES || this.now() - t0 >= CONNECT_MS) {
+            // gave up while no host was answering under the code: say so (a mistyped code ends here too)
+            if (hostGone && err && typeof err === 'object') err.hostGone = true;
+            throw err;
+          }
           if (hostGone) this.emit('status', 'host-gone');
           await this.#pause(hostGone ? Math.min(1000 * i, 3000) : 1000 * failed);
           if (this.dead) throw err;

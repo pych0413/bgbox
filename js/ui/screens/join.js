@@ -157,7 +157,7 @@ export function mountJoin(sh) {
     } catch (err) {
       if (my !== seq) return;                    // cancelled (取消) or superseded: not this tap's to report
       console.error(err);
-      failJoin(friendlyError(err, '入唔到房 — 睇下啲骰啱唔啱，房主係咪仲開緊個頁面。'), { retry: !err?.refused });
+      failJoin(friendlyError(err, '入唔到房 — 睇下啲骰啱唔啱，房主係咪仲開緊個頁面。'), { retry: !err?.refused && !err?.fatal });
     }
   }
 
@@ -210,7 +210,7 @@ export function mountJoin(sh) {
     } catch (err) {
       if (my !== seq) return;
       console.error(err);
-      failJoin(friendlyError(err, '問唔到房主。'), { retry: !err?.refused, claim: c });
+      failJoin(friendlyError(err, '問唔到房主。'), { retry: !err?.refused && !err?.fatal, claim: c });
     }
   }
 

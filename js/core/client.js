@@ -60,7 +60,7 @@
 // ============================================================
 
 import { HostTransport, ClientTransport, PROTOCOL } from './transport.js?v=1';
-import { hasPeer } from './net.js?v=1';
+import { hasPeer, isFatalPeerError } from './net.js?v=1';
 import { Room } from './room.js?v=1';
 import { createBag } from './bag.js?v=1';
 import { applyInkBatch, emptyInk, normalizeInk } from './session.js?v=1';
@@ -801,16 +801,19 @@ export function createApp(opts = {}) {
    * A failed join / claim in words a player can act on (they end in 「再㩒「再試」」: the join screen's button). Host refusals
    * (`refused`) and errors that already speak Cantonese pass through untouched.
    */
-  function joinFailure(err) {
+  function joinFailure(err, { resume = false } = {}) {
     if (!err || typeof err !== 'object' || err.refused) return err;
     const type = err.type;
+    const again = resume ? '再㩒「入房」' : '再㩒「再試」';
     let text = null;
-    if (type === 'no-welcome') text = '房主冇回應 — 叫房主開返個畫面（唔好鎖機），再㩒「再試」。';
-    else if (type === 'peer-unavailable') text = '揾唔到呢間房 — 睇下啲骰啱唔啱；冇錯嘅話，叫房主開返個畫面（唔好鎖機），再㩒「再試」。';
-    else if (err.stage === 'signalling' || SIGNAL_ERRORS.has(type)) text = '連唔到連線伺服器 — 睇下部機有冇網絡，再㩒「再試」。';
-    else if (err.stage === 'dial' || type === 'timeout' || type === 'closed') text = '連唔到房主部機 — 叫房主開返個畫面（唔好鎖機）；都唔得就試下轉 Wi-Fi／流動數據，再㩒「再試」。';
+    let fatal = false;
+    if (isFatalPeerError(err)) { text = '呢個 browser 用唔到連線 — 轉用 Safari 或 Chrome 開返條連結。'; fatal = true; }
+    else if (type === 'no-welcome') text = '房主冇回應 — 叫房主開返個畫面（唔好鎖機），' + again + '。';
+    else if (type === 'peer-unavailable' || err.hostGone) text = '揾唔到呢間房 — 睇下啲骰啱唔啱；冇錯嘅話，叫房主開返個畫面（唔好鎖機），' + again + '。';
+    else if (err.stage === 'signalling' || SIGNAL_ERRORS.has(type)) text = '連唔到連線伺服器 — 睇下部機有冇網絡，' + again + '。';
+    else if (err.stage === 'dial' || type === 'timeout' || type === 'closed') text = '連唔到房主部機 — 叫房主開返個畫面（唔好鎖機）；都唔得就試下轉 Wi-Fi／流動數據，' + again + '。';
     if (!text) return err;
-    return Object.assign(new Error(text), { type, stage: err.stage, cause: err });
+    return Object.assign(new Error(text), { type, stage: err.stage, cause: err, ...(fatal ? { fatal: true } : {}) });
   }
 
   function sendHello() {
@@ -890,7 +893,7 @@ export function createApp(opts = {}) {
   }
 
   /** Join a room with one or more seats on this device. Resolves once the host has seated us. */
-  async function join(code, { names = [] } = {}) {
+  async function join(code, { names = [], resume = false } = {}) {
     const c = String(code ?? '').trim();
     if (!isRoomCode(c)) throw new Error('房間號碼係 4 粒骰（1-6）');
     if (!makeClientNet && !hasPeer()) { teardown(); setConn('error', NO_PEER); throw noNetwork(); }
@@ -916,7 +919,7 @@ export function createApp(opts = {}) {
     } catch (err) {
       console.error(err);
       if (gen !== generation) throw err;   // cancelled: the user left or started something else; leave that alone
-      const out = joinFailure(err);
+      const out = joinFailure(err, { resume });
       const msg = state.connMessage && state.conn === 'error' ? state.connMessage : (out?.message || '入唔到房 — 睇下啲骰啱唔啱，房主係咪仲開緊個頁面。');
       teardown();
       setConn('error', msg);
@@ -973,7 +976,7 @@ export function createApp(opts = {}) {
       if (!isRoomCode(r.code)) return false;
       const saved = store.get(`bgb:seats:${r.code}`, []);
       if (!Array.isArray(saved) || !saved.length) return false;
-      await join(r.code, { names: [] });
+      await join(r.code, { names: [], resume: true });
       return true;
     }
 
