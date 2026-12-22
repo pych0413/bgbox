@@ -60,14 +60,14 @@ const allVote = (sim, target) => voteWith(sim, (a) => (a === target ? other(R(si
 /** A round already at the `vote` phase with a chosen fake (a test-only edit of the secret). */
 function atVote(n, { config = {}, seed = 1, fake } = {}) {
   const sim = toVote(mk(n, { seed, config }));
-  if (fake) sim.state.round.fake = fake;
+  if (fake) sim.state.round.fakes = [fake];
   return sim;
 }
 
 /** Play one whole round: fake not caught (everyone votes for a real artist), then `next`. */
 function playRound(sim, { caught = false, correct = false } = {}) {
   toVote(sim);
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   const real = R(sim).artists.filter((a) => a !== F);
   if (caught) allVote(sim, F); else voteWith(sim, (a) => (a === real[0] ? real[1] : real[0]));
   settle(sim);
@@ -313,7 +313,7 @@ test('fake-artist: app QM — everybody draws, exactly one fake, a theme and a w
     const r = R(sim);
     assert.equal(r.qm, null);
     assert.equal(r.artists.length, n);
-    assert.ok(r.artists.includes(r.fake));
+    assert.ok(r.artists.includes(r.fakes[0]));
     assert.equal(phase(sim), 'deal');
     assert.equal(sim.state.inkEpoch, 1);
     assert.ok(FIXTURE.some((e) => e.w === r.word && e.cat === r.theme));
@@ -334,8 +334,8 @@ test('fake-artist: player QM — the QM is not an artist, rotates to the left ea
     assert.equal(r.artists.length, 4);
     assert.ok(!r.artists.includes(r.qm));
     sim.act(r.qm, { type: 'qm-auto' });
-    assert.ok(r.artists.includes(R(sim).fake));
-    assert.notEqual(R(sim).fake, r.qm, 'the QM is never the fake');
+    assert.ok(r.artists.includes(R(sim).fakes[0]));
+    assert.notEqual(R(sim).fakes[0], r.qm, 'the QM is never the fake');
     assert.deepEqual(r.artists, [...ids(sim).slice(ids(sim).indexOf(r.qm) + 1), ...ids(sim).slice(0, ids(sim).indexOf(r.qm))], 'artists in seat order starting left of the QM');
     playRound(sim);
     allNext(sim);
@@ -350,7 +350,7 @@ test('fake-artist: the fake is dealt uniformly at random and the first drawer is
   const N = 1500;
   for (let seed = 1; seed <= N; seed++) {
     const sim = mk(n, { seed });
-    asFake[R(sim).fake] += 1;
+    asFake[R(sim).fakes[0]] += 1;
     readyAll(sim);
     asFirst[R(sim).turnOrder[0]] += 1;
   }
@@ -365,8 +365,8 @@ test('fake-artist: option antiStreak — off by default; on, the same seat is no
     const sim = mk(5, { seed, config: { antiStreak: true, endMode: 'rounds', rounds: 5 } });
     let prev = null;
     for (let i = 0; i < 4; i++) {
-      if (prev !== null && R(sim).fake === prev) repeats++;
-      prev = R(sim).fake;
+      if (prev !== null && R(sim).fakes[0] === prev) repeats++;
+      prev = R(sim).fakes[0];
       playRound(sim);
       allNext(sim);
     }
@@ -377,8 +377,8 @@ test('fake-artist: option antiStreak — off by default; on, the same seat is no
     const sim = mk(5, { seed, config: { endMode: 'rounds', rounds: 5 } });
     let prev = null;
     for (let i = 0; i < 4; i++) {
-      if (prev !== null && R(sim).fake === prev) plain++;
-      prev = R(sim).fake;
+      if (prev !== null && R(sim).fakes[0] === prev) plain++;
+      prev = R(sim).fakes[0];
       playRound(sim);
       allNext(sim);
     }
@@ -406,7 +406,7 @@ test('fake-artist: the QM types a theme and a word; others, spectators and wrong
   assert.equal(R(sim).theme, '動物');
   assert.equal(R(sim).word, '大 象', 'whitespace is tidied');
   assert.equal(sim.act(qm, { type: 'qm-set', theme: 'x', word: 'y' }), false, 'one entry only');
-  assert.notEqual(R(sim).fake, qm);
+  assert.notEqual(R(sim).fakes[0], qm);
 });
 
 test('fake-artist: QM entries are validated (empty, too long, theme naming the word)', () => {
@@ -458,13 +458,13 @@ test('fake-artist: the QM knows the word and the fake; nobody else does (views)'
   const qm = R(sim).qm;
   sim.act(qm, { type: 'qm-set', theme: '動物', word: '大象' });
   const v = sim.view(qm);
-  assert.deepEqual(v.mine, { role: 'question-master', theme: '動物', word: '大象', fake: R(sim).fake });
+  assert.deepEqual(v.mine, { role: 'question-master', theme: '動物', word: '大象', fake: R(sim).fakes[0] });
   assert.equal(v.myRole, 'question-master');
   for (const a of R(sim).artists) {
     const va = sim.view(a);
     assert.equal(va.mine.theme, '動物');
     assert.equal(va.mine.fake, undefined, 'artists never learn who the fake is');
-    assert.equal(va.mine.word, a === R(sim).fake ? null : '大象');
+    assert.equal(va.mine.word, a === R(sim).fakes[0] ? null : '大象');
   }
   assert.equal(sim.view(null).mine, null);
   assert.ok(!JSON.stringify(sim.view(null)).includes('大象'));
@@ -524,7 +524,7 @@ function sim_focus(sim) { return sim.focus().pids; }
 
 test('fake-artist: the fake and the real artists get a card of exactly the same shape; only the word differs', () => {
   const sim = mk(6, { seed: 5 });
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   const keys = (v) => JSON.stringify(Object.keys(v.mine));
   const real = R(sim).artists.filter((a) => a !== F);
   for (const a of real) {
@@ -749,7 +749,7 @@ test('fake-artist: ballots — no self vote, QM and outsiders cannot vote, one b
 test('fake-artist: a stalled voter is abstained by the host; abstentions are flagged and never convict', () => {
   const sim = toVote(mk(5, { seed: 6 }));
   const [a, b, c, d, e] = R(sim).artists;
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   assert.deepEqual(engine.autoAct(clone(sim.state), a, sim.ctx()), { type: 'vote', target: null });
   assert.ok(sim.act(a, { type: 'vote', target: null }), 'an abstention is accepted');
   assert.equal(sim.view(a).vote.myVote, null);
@@ -806,7 +806,7 @@ for (const rule of ['must-guess', 'escape', 'revote']) {
     for (const F of artists) {
       for (const votes of assignments(artists, artists)) {
         const st = clone(base.state);
-        st.round.fake = F;
+        st.round.fakes = [F];
         let s = st;
         for (const [pid, target] of Object.entries(votes)) s = engine.act(s, { pid, action: { type: 'vote', target } }, base.ctx()) ?? s;
         assert.equal(s.phase, 'tally', 'all ballots in → the tally');
@@ -839,7 +839,7 @@ test('fake-artist: tie rule oracle also holds with 5 and 6 artists (sampled ball
         for (const a of artists) { const cands = artists.filter((x) => x !== a); votes[a] = cands[Math.floor(rng() * cands.length)]; }
         const F = artists[Math.floor(rng() * artists.length)];
         let s = clone(base.state);
-        s.round.fake = F;
+        s.round.fakes = [F];
         for (const [pid, target] of Object.entries(votes)) s = engine.act(s, { pid, action: { type: 'vote', target } }, base.ctx()) ?? s;
         const want = oracle(rule, votes, F, artists);
         assert.equal(s.round.revotePending ? 'revote' : s.round.caught ? 'caught' : 'free', want, `${n}/${rule}`);
@@ -852,7 +852,7 @@ test('fake-artist: the v1 booklet example — F=2, two artists 1 each, one 0 (4 
   for (const rule of ['must-guess', 'escape', 'revote']) {
     const sim = toVote(mk(4, { seed: 8, config: { tieRule: rule } }));
     const [F, a, b, c] = R(sim).artists;
-    sim.state.round.fake = F;
+    sim.state.round.fakes = [F];
     const votes = { [F]: a, [a]: F, [b]: F, [c]: b };      // F=2, a=1, b=1, c=0
     for (const [pid, target] of Object.entries(votes)) sim.act(pid, { type: 'vote', target });
     assert.equal(R(sim).caught, true, rule);
@@ -863,7 +863,7 @@ test('fake-artist: must-guess — F in a tie is caught; escape — the same tie 
   const setup = (rule) => { const s = toVote(mk(5, { seed: 8, config: { tieRule: rule } })); return [s, ...R(s).artists]; };
   for (const [rule, caught] of [['must-guess', true], ['escape', false]]) {
     const [sim, F, a, b, c, d] = setup(rule);
-    sim.state.round.fake = F;
+    sim.state.round.fakes = [F];
     // F=2, a=2: a tie at the top that contains the fake
     const votes = { [F]: a, [a]: F, [b]: F, [c]: a, [d]: b };
     for (const [pid, target] of Object.entries(votes)) sim.act(pid, { type: 'vote', target });
@@ -872,14 +872,14 @@ test('fake-artist: must-guess — F in a tie is caught; escape — the same tie 
   }
   for (const rule of ['must-guess', 'escape']) {
     const [sim, F, a, b, c, d] = setup(rule);
-    sim.state.round.fake = F;
+    sim.state.round.fakes = [F];
     const votes = { [F]: a, [a]: b, [b]: a, [c]: F, [d]: a };    // a=3, F=1: a real artist leads
     for (const [pid, target] of Object.entries(votes)) sim.act(pid, { type: 'vote', target });
     assert.equal(R(sim).caught, false, rule);
   }
   // F matches a LOWER real artist's count but neither is at the top: not caught
   const [sim, F, a, b, c, d] = setup('must-guess');
-  sim.state.round.fake = F;
+  sim.state.round.fakes = [F];
   const votes = { [F]: b, [a]: b, [b]: a, [c]: F, [d]: a };     // b=2, a=2, F=1, c=0, d=0 → top = a,b (F not in it)
   for (const [pid, target] of Object.entries(votes)) sim.act(pid, { type: 'vote', target });
   assert.deepEqual(R(sim).tally1.top.sort(), [a, b].sort());
@@ -897,7 +897,7 @@ test('fake-artist: revote — only the artists outside the tie vote, only among 
       revotes++;
       if (revotes % 11 !== 0) continue;                             // a spread of cases, not all 1024 x 5
       let s = clone(base.state);
-      s.round.fake = F;
+      s.round.fakes = [F];
       for (const [pid, target] of Object.entries(votes)) s = engine.act(s, { pid, action: { type: 'vote', target } }, base.ctx()) ?? s;
       assert.equal(s.phase, 'tally');
       assert.equal(s.round.caught, null, 'undecided until the second ballot');
@@ -947,7 +947,7 @@ test('fake-artist: revote when everybody is tied (nobody left to vote) falls bac
 test('fake-artist: revote — the screens and cues of the second ballot', () => {
   const sim = toVote(mk(5, { seed: 8, config: { tieRule: 'revote' } }));
   const [F, a, b, c, d] = R(sim).artists;
-  sim.state.round.fake = F;
+  sim.state.round.fakes = [F];
   for (const [pid, target] of Object.entries({ [F]: a, [a]: F, [b]: F, [c]: a, [d]: b })) sim.act(pid, { type: 'vote', target });
   assert.equal(sim.view(b).tally.revote, true);
   assert.equal(sim.view(b).tally.caught, null);
@@ -977,7 +977,7 @@ test('fake-artist: spoken guess — only the judge rules; the QM is the judge in
   const qm = R(sim).qm;
   sim.act(qm, { type: 'qm-set', theme: '動物', word: '大象' });
   toVote(sim);
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   allVote(sim, F);
   settle(sim);
   assert.equal(phase(sim), 'guess');
@@ -1007,7 +1007,7 @@ test('fake-artist: app QM — the judge is the host seat (a real artist), else t
   for (let seed = 1; seed <= 30; seed++) {
     const sim = setupRaw(5, { seed, hostPid: 'p2' });
     toVote(sim);
-    const F = R(sim).fake;
+    const F = R(sim).fakes[0];
     allVote(sim, F);
     settle(sim);
     const j = R(sim).judge;
@@ -1017,9 +1017,9 @@ test('fake-artist: app QM — the judge is the host seat (a real artist), else t
   }
   const noHost = setupRaw(5, { seed: 2 });
   toVote(noHost);
-  allVote(noHost, R(noHost).fake);
+  allVote(noHost, R(noHost).fakes[0]);
   settle(noHost);
-  assert.notEqual(R(noHost).judge, R(noHost).fake, 'without a known host a real artist still judges');
+  assert.notEqual(R(noHost).judge, R(noHost).fakes[0], 'without a known host a real artist still judges');
 });
 
 test('fake-artist: typed guess — an exact word or alias (spacing, case, width, punctuation ignored) is right on the spot', () => {
@@ -1027,7 +1027,7 @@ test('fake-artist: typed guess — an exact word or alias (spacing, case, width,
     const sim = mk(5, { seed: 2, config: { guess: 'typed' } });
     R(sim).word; sim.state.round.word = '詞語07'; sim.state.round.alt = ['別名07'];
     toVote(sim);
-    const F = R(sim).fake;
+    const F = R(sim).fakes[0];
     allVote(sim, F);
     settle(sim);
     assert.equal(phase(sim), 'guess');
@@ -1045,7 +1045,7 @@ test('fake-artist: typed guess that does not match — the judge sees it and may
   const sim = mk(5, { seed: 2, config: { guess: 'typed' } });
   sim.state.round.word = '詞語07'; sim.state.round.alt = [];
   toVote(sim);
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   allVote(sim, F);
   settle(sim);
   sim.act(F, { type: 'guess', text: '近義詞' });
@@ -1069,32 +1069,32 @@ test('fake-artist: typed guess that does not match — the judge sees it and may
 
 test('fake-artist: a stalled guess / judge is settled by the host as wrong (never hands the fake a win)', () => {
   const spoken = toVote(mk(5, { seed: 2 }));
-  allVote(spoken, R(spoken).fake);
+  allVote(spoken, R(spoken).fakes[0]);
   settle(spoken);
   assert.deepEqual(engine.autoAct(clone(spoken.state), R(spoken).judge, spoken.ctx()), { type: 'verdict', correct: false });
-  assert.equal(engine.autoAct(clone(spoken.state), R(spoken).fake, spoken.ctx()), null);
+  assert.equal(engine.autoAct(clone(spoken.state), R(spoken).fakes[0], spoken.ctx()), null);
   spoken.host({ type: ACT.NEXT });
   if (phase(spoken) === 'guess') spoken.host({ type: ACT.NEXT });
   assert.equal(R(spoken).rv.outcome, 'guess-wrong');
   assert.equal(R(spoken).rv.guess.by, 'auto');
 
   const typed = toVote(mk(5, { seed: 2, config: { guess: 'typed' } }));
-  allVote(typed, R(typed).fake);
+  allVote(typed, R(typed).fakes[0]);
   settle(typed);
-  assert.deepEqual(engine.autoAct(clone(typed.state), R(typed).fake, typed.ctx()), { type: 'guess', text: '' });
-  typed.act(R(typed).fake, { type: 'guess', text: '' });
+  assert.deepEqual(engine.autoAct(clone(typed.state), R(typed).fakes[0], typed.ctx()), { type: 'guess', text: '' });
+  typed.act(R(typed).fakes[0], { type: 'guess', text: '' });
   assert.equal(R(typed).rv.outcome, 'guess-wrong');
   assert.equal(R(typed).rv.guess.by, 'none');
   const t2 = toVote(mk(5, { seed: 2, config: { guess: 'typed' } }));
-  allVote(t2, R(t2).fake);
+  allVote(t2, R(t2).fakes[0]);
   settle(t2);
-  t2.act(R(t2).fake, { type: 'guess', text: '近義詞' });
+  t2.act(R(t2).fakes[0], { type: 'guess', text: '近義詞' });
   assert.deepEqual(engine.autoAct(clone(t2.state), R(t2).judge, t2.ctx()), { type: 'verdict', correct: false });
 });
 
 test('fake-artist: not caught — there is no guess phase at all and the fake stays hidden until the round result', () => {
   const sim = toVote(mk(5, { seed: 2 }));
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   const real = R(sim).artists.filter((a) => a !== F);
   voteWith(sim, (a) => (a === real[0] ? real[1] : real[0]));
   assert.equal(R(sim).caught, false);
@@ -1159,7 +1159,7 @@ test('fake-artist: points-v1 — fake +2 and QM +2 when not caught or guessed ri
 test('fake-artist: points-v1 — when the artists win, EVERY real artist scores, also one who pointed at the wrong person (p.7 chart, not the house rule)', () => {
   for (const qm of ['app', 'player']) {
     const sim = toVote(mk(6, { seed: 21, config: { qm, first: 'auto' } }));
-    const F = R(sim).fake;
+    const F = R(sim).fakes[0];
     const real = R(sim).artists.filter((a) => a !== F);
     const stray = real[0];
     // everybody points at F except `stray`, who points at another real artist; F still has the most votes
@@ -1212,7 +1212,7 @@ test('fake-artist: first to the target wins — checked after the round is score
   // 4 + 2 = 6 is legal: engineer a score of 4 and an escape
   const o = mk(5, { seed: 3, config: { target: 5 } });
   for (const id of ids(o)) o.state.scores[id] = 0;
-  o.state.scores[R(o).fake] = 4;
+  o.state.scores[R(o).fakes[0]] = 4;
   playRound(o, { caught: false });
   assert.equal(o.state.scores[o.state.history[0].fake], 6);
   assert.equal(o.state.ending, true);
@@ -1254,11 +1254,11 @@ test('fake-artist: result lines explain every round, including what was hidden d
   const sim = mk(5, { seed: 5, config: { endMode: 'rounds', rounds: 2 } });
   playRound(sim, { caught: false });
   const w1 = R(sim).word;
-  const f1 = R(sim).fake;
+  const f1 = R(sim).fakes[0];
   allNext(sim);
   playRound(sim, { caught: true, correct: false });
   const w2 = R(sim).word;
-  const f2 = R(sim).fake;
+  const f2 = R(sim).fakes[0];
   const name = (id) => sim.players.find((p) => p.id === id).name;
   assert.ok(sim.view('p1').reveal.lines.length >= 4, 'the reveal explains how it went');
   allNext(sim);
@@ -1281,7 +1281,7 @@ test('fake-artist: the reveal object lists the whole round — word, theme, fake
   const rv = sim.view(qm).reveal;
   assert.equal(rv.word, R(sim).word);
   assert.equal(rv.theme, R(sim).theme);
-  assert.equal(rv.fake, R(sim).fake);
+  assert.equal(rv.fake, R(sim).fakes[0]);
   assert.equal(rv.qm, qm);
   assert.equal(rv.winner ?? rv.fakeSide, false);
   assert.equal(rv.guess.correct, false);
@@ -1306,11 +1306,11 @@ function privacyCheck(sim) {
   const pre = r.caught !== true && !['result', 'over'].includes(st.phase);
   if (pre && r.artists.length > 3) {
     // 1. the fake's identity: swap it, every seat that is neither old fake, new fake nor the QM sees exactly the same
-    const newFake = r.artists.find((a) => a !== r.fake && a !== r.judge) ?? r.artists.find((a) => a !== r.fake);
+    const newFake = r.artists.find((a) => a !== r.fakes[0] && a !== r.judge) ?? r.artists.find((a) => a !== r.fakes[0]);
     const alt = clone(st);
-    alt.round.fake = newFake;
+    alt.round.fakes = [newFake];
     for (const pid of [...order, null, 'late-joiner']) {
-      if (pid === r.fake || pid === newFake || pid === r.qm) continue;
+      if (pid === r.fakes[0] || pid === newFake || pid === r.qm) continue;
       assert.equal(JSON.stringify(engine.view(alt, pid)), JSON.stringify(engine.view(st, pid)), `${st.phase}: ${pid}'s view depends on who the fake is`);
     }
     assert.equal(JSON.stringify(engine.cue(alt)), JSON.stringify(engine.cue(st)), `${st.phase}: the narration depends on who the fake is`);
@@ -1320,7 +1320,7 @@ function privacyCheck(sim) {
     const alt = clone(st);
     alt.round.word = '〇〇完全唔同〇〇';
     alt.round.alt = ['別名之外'];
-    for (const pid of [r.fake, null, 'late-joiner']) {
+    for (const pid of [r.fakes[0], null, 'late-joiner']) {
       assert.equal(JSON.stringify(engine.view(alt, pid)), JSON.stringify(engine.view(st, pid)), `${st.phase}: ${pid ?? 'the table'} can see the word`);
     }
     assert.equal(JSON.stringify(engine.cue(alt)), JSON.stringify(engine.cue(st)), `${st.phase}: the narration says the word`);
@@ -1367,7 +1367,7 @@ for (const [label, cfg] of [
 
 test('fake-artist: views are whitelisted — no engine internals in anyone’s view', () => {
   const sim = mk(5, { seed: 5 });
-  const FORBIDDEN = ['acks', 'draftSeq', 'tally1', 'tally2', 'next', 'revotePending', 'alt', 'lastFake', 'qmPtr', 'cueAck', 'history', 'stats', 'cfg', 'players'];
+  const FORBIDDEN = ['acks', 'draftSeq', 'tally1', 'tally2', 'next', 'revotePending', 'alt', 'lastFake', 'lastFakes', 'nFakes', 'qmPtr', 'cueAck', 'history', 'stats', 'cfg', 'players'];
   const check = (s) => {
     for (const pid of [...ids(s), null]) {
       const walk = (o, path) => {
@@ -1390,13 +1390,13 @@ test('fake-artist: U1 — every phase has a short hint for every seat and specta
         phases.add(st.phase);
         const r = st.round;
         const alt = clone(st);
-        const newFake = r.artists.find((a) => a !== r.fake);
-        alt.round.fake = newFake;
+        const newFake = r.artists.find((a) => a !== r.fakes[0]);
+        alt.round.fakes = [newFake];
         const pre = r.caught !== true && !['result', 'over'].includes(st.phase);
         for (const pid of [...ids(s), null, 'late-joiner']) {
           const hint = engine.view(st, pid).hint;
           assert.ok(typeof hint === 'string' && hint.length > 0 && Array.from(hint).length <= 40, `${st.phase}: ${hint}`);
-          if (pre && pid !== r.fake && pid !== newFake) assert.equal(engine.view(alt, pid).hint, hint, `hint for ${pid} in ${st.phase} depends on the fake`);
+          if (pre && pid !== r.fakes[0] && pid !== newFake) assert.equal(engine.view(alt, pid).hint, hint, `hint for ${pid} in ${st.phase} depends on the fake`);
         }
       };
       check(sim);
@@ -1473,7 +1473,7 @@ test('fake-artist: host 下一步 acknowledges the narration first, then moves t
   assert.ok(R(sim).artists.every((a) => R(sim).acks[a]));
   // tally → skipped to the next phase
   const t = toVote(mk(5, { seed: 7 }));
-  allVote(t, R(t).fake);
+  allVote(t, R(t).fakes[0]);
   assert.equal(phase(t), 'tally');
   t.host({ type: ACT.NEXT });
   if (phase(t) === 'tally') t.host({ type: ACT.NEXT });
@@ -1503,7 +1503,7 @@ test('fake-artist: focus names the seats that must act right now', () => {
   assert.deepEqual(sim_focus(sim), [drawerOf(sim)]);
   drawAll(sim);
   assert.equal(sim_focus(sim).length, 5);
-  allVote(sim, R(sim).fake);
+  allVote(sim, R(sim).fakes[0]);
   assert.equal(sim.focus(), null, 'nobody has to do anything while the vote result lingers');
   settle(sim);
   assert.deepEqual(sim_focus(sim), [qm], 'spoken guess: the judge');
@@ -1578,7 +1578,7 @@ test('fake-artist: with the real Session — the drawer inks, nobody else can, t
   while (st().phase === 'draw') session.dispatch(st().round.turnOrder[st().round.turn % 4], { type: 'stroke', length: 250 });
   assert.equal(st().phase, 'vote');
   assert.equal(session.drawing.strokes.length, 2, 'the drawing is what was inked, not what was reported');
-  const F = st().round.fake;
+  const F = st().round.fakes[0];
   for (const a of st().round.artists) session.dispatch(a, { type: 'vote', target: a === F ? st().round.artists.find((x) => x !== F) : F });
   clock.t += 5000;
   session.poke();
@@ -1619,8 +1619,8 @@ test('fake-artist: fuzz — random legal play terminates for every head-count, d
               onStep: (s) => {
                 const r = s.state.round;
                 if (s.state.phase !== 'qm-input') {
-                  assert.equal(r.artists.filter((a) => a === r.fake).length, 1, 'exactly one fake');
-                  assert.ok(r.artists.includes(r.fake));
+                  assert.equal(r.artists.filter((a) => a === r.fakes[0]).length, 1, 'exactly one fake');
+                  assert.ok(r.artists.includes(r.fakes[0]));
                 }
                 if (r.qm) assert.ok(!r.artists.includes(r.qm));
                 assert.ok(Object.values(s.state.scores).every((v) => Number.isInteger(v) && v >= 0));
@@ -1695,16 +1695,16 @@ test('fake-artist: host 呢鋪唔計 (@void-round) — in every phase before the
       assert.deepEqual(st.scores, before.scores, 'nobody scores');
       assert.deepEqual(st.wins, before.wins);
       assert.deepEqual(st.stats, before.stats, 'no stats either');
-      assert.equal(st.lastFake, before.lastFake, 'a voided fake does not count for the streak');
+      assert.deepEqual(st.lastFakes, before.lastFakes, 'a voided fake does not count for the streak');
       assert.equal(st.inkEpoch, before.inkEpoch + 1, 'a fresh picture');
       const h = st.history[st.history.length - 1];
       assert.equal(h.voided, true);
       assert.equal(h.n, before.round.n);
       assert.equal(h.word, before.round.word || null);
-      assert.equal(h.fake, before.round.word ? before.round.fake : null);
+      assert.equal(h.fake, before.round.word ? before.round.fakes[0] : null);
       if (before.round.qm) assert.equal(st.round.qm, before.order[before.qmPtr], 'the next question master takes over (a QM whose phone died is replaced)');
       assert.ok(['qm-input', 'deal'].includes(st.phase));
-      if (st.phase === 'deal') assert.ok(st.round.artists.includes(st.round.fake) && st.round.word);
+      if (st.phase === 'deal') assert.ok(st.round.artists.includes(st.round.fakes[0]) && st.round.word);
       const c = sim.cue();
       assert.ok(c.id.startsWith(`r${st.round.key}:`), c.id);
       assert.match(c.text, /上一鋪唔計/);
@@ -1806,21 +1806,21 @@ test('fake-artist: carry — the QM rotation and antiStreak run on into the next
   for (let seed = 1; seed <= 100; seed++) {
     const lastFake = `p${1 + (seed % 5)}`;
     const a = new Sim(game, { n: 5, seed, config: { ...game.config.defaults(5), antiStreak: true }, banks, carry: { lastFake } });
-    if (R(a).fake === lastFake) hit++;
+    if (R(a).fakes[0] === lastFake) hit++;
     const b = new Sim(game, { n: 5, seed, config: game.config.defaults(5), banks, carry: { lastFake } });
-    if (R(b).fake === lastFake) plain++;
+    if (R(b).fakes[0] === lastFake) plain++;
   }
   assert.equal(hit, 0, 'antiStreak keeps the last game’s fake out of the first deal');
   assert.ok(plain > 0, 'without antiStreak the deal stays uniform');
   // three artists: antiStreak never kicks in (it would come close to naming the fake)
   let three = 0;
   for (let seed = 1; seed <= 60; seed++) {
-    if (R(new Sim(game, { n: 3, seed, config: { ...game.config.defaults(3), antiStreak: true }, banks, carry: { lastFake: 'p1' } })).fake === 'p1') three++;
+    if (R(new Sim(game, { n: 3, seed, config: { ...game.config.defaults(3), antiStreak: true }, banks, carry: { lastFake: 'p1' } })).fakes[0] === 'p1') three++;
   }
   assert.ok(three > 0);
   for (const junk of [5, 'x', [], { lastFake: 'ghost', nextQm: 'ghost' }, { lastFake: 7, nextQm: {} }]) {
     const sim = new Sim(game, { n: 5, seed: 2, config: { ...game.config.defaults(5), qm: 'player', antiStreak: true }, banks, carry: junk });
-    assert.equal(sim.state.lastFake, null, JSON.stringify(junk));
+    assert.deepEqual(sim.state.lastFakes, [], JSON.stringify(junk));
     assert.ok(order.includes(R(sim).qm));
   }
   const app = mk(4, { seed: 1, config: { endMode: 'rounds', rounds: 1 } });
@@ -1843,7 +1843,7 @@ test('fake-artist: 唔計分 (none-v2, the current print) — nobody scores, eac
     const qm = R(sim).qm;
     qms.push(qm);
     playRound(sim, { caught, correct });
-    const F = R(sim).fake;
+    const F = R(sim).fakes[0];
     const rv = sim.view(null).reveal;
     assert.deepEqual(rv.deltas, [], 'no points in this mode');
     assert.equal(rv.scoring, 'none');
@@ -2047,7 +2047,7 @@ test('fake-artist: UI (fake DOM) renders every phase for every seat, never shows
             assert.ok(u.root.visibleText().length > 0, `blank screen for ${u.me} in ${st.phase}`);
             assert.ok(!/undefined|NaN|\[object|null/.test(all), `junk on ${u.me}'s screen in ${st.phase}: ${all.slice(0, 120)}`);
             const r = st.round;
-            if (r.word && !['result', 'over'].includes(st.phase) && (u.me === null || u.me === r.fake)) {
+            if (r.word && !['result', 'over'].includes(st.phase) && (u.me === null || u.me === r.fakes[0])) {
               assert.ok(!all.includes(r.word), `${u.me ?? 'the table'} can read the word in ${st.phase}`);
             }
             if (st.phase === 'over') assert.match(all, cfg.scoring === 'none' ? /勝/ : /分/);
@@ -2100,7 +2100,7 @@ test('fake-artist: UI (fake DOM) renders every phase for every seat, never shows
     assert.deepEqual(voter.sent.pop(), { type: 'vote', target: panel.props.candidates[0] });
 
     // spoken guess: the judge needs two taps on 啱 / 錯
-    allVote(sim, R(sim).fake);
+    allVote(sim, R(sim).fakes[0]);
     settle(sim);
     assert.equal(phase(sim), 'guess');
     const judge = mountSeat(sim, R(sim).judge);
@@ -2110,7 +2110,7 @@ test('fake-artist: UI (fake DOM) renders every phase for every seat, never shows
     assert.equal(judge.sent.length, 0, 'the first tap only arms');
     uiButton(judge.root, '再㩒一下').click();
     assert.deepEqual(judge.sent.pop(), { type: 'verdict', correct: false });
-    const fakeUi = mountSeat(sim, R(sim).fake);
+    const fakeUi = mountSeat(sim, R(sim).fakes[0]);
     fakeUi.show();
     assert.ok(!fakeUi.root.textContent.includes(R(sim).word));
     sim.act(R(sim).judge, { type: 'verdict', correct: false });
@@ -2140,9 +2140,9 @@ test('fake-artist: UI (fake DOM) renders every phase for every seat, never shows
     // typed guess: the caught fake types one guess
     const t = mk(4, { seed: 7, config: { guess: 'typed' } });
     toVote(t);
-    allVote(t, R(t).fake);
+    allVote(t, R(t).fakes[0]);
     settle(t);
-    const tf = mountSeat(t, R(t).fake);
+    const tf = mountSeat(t, R(t).fakes[0]);
     tf.show();
     const input = tf.root.all().find((n) => n.tagName === 'input');
     input.value = '犀牛';
@@ -2240,9 +2240,9 @@ test('fake-artist: #7 spoken guess — the judge’s answer is behind hold-to-pe
     for (const [qm, guess] of [['app', 'spoken'], ['player', 'spoken'], ['app', 'typed']]) {
       const sim = mk(5, { seed: 41, config: { qm, guess } });
       toVote(sim);
-      allVote(sim, R(sim).fake);
+      allVote(sim, R(sim).fakes[0]);
       settle(sim);
-      if (guess === 'typed') sim.act(R(sim).fake, { type: 'guess', text: '（亂估）' });
+      if (guess === 'typed') sim.act(R(sim).fakes[0], { type: 'guess', text: '（亂估）' });
       assert.equal(phase(sim), guess === 'typed' ? 'judge' : 'guess');
       const j = await mountFakeArtistSeat(dom, sim, R(sim).judge);
       uis.push(j.ui);
@@ -2288,7 +2288,7 @@ test('fake-artist: #27 the vote and guess screens keep the full-size picture; ba
     assert.equal(typeof panel.colorOf, 'function');
     for (const id of ids(sim)) assert.equal(panel.colorOf(id), pens[id]);
     // the tally shows the same colours
-    allVote(sim, R(sim).fake);
+    allVote(sim, R(sim).fakes[0]);
     assert.equal(phase(sim), 'tally');
     voter.show();
     const tallyPanel = voter.fc.made.panels[voter.fc.made.panels.length - 1].props;
@@ -2296,7 +2296,7 @@ test('fake-artist: #27 the vote and guess screens keep the full-size picture; ba
     for (const p of tallyPanel.players) assert.equal(p.color, pens[p.id]);
     // the guess screen: full size too
     settle(sim);
-    const fake = await mountFakeArtistSeat(dom, sim, R(sim).fake);
+    const fake = await mountFakeArtistSeat(dom, sim, R(sim).fakes[0]);
     uis.push(fake.ui);
     const gb = fake.root.all().filter((n) => (n.className ?? '').split(' ').includes('fk-board'));
     assert.equal(gb.length, 1);
@@ -2315,7 +2315,7 @@ test('fake-artist: the result screen keeps who voted for whom (both ballots afte
     // a plain round
     const sim = mk(5, { seed: 47 });
     toVote(sim);
-    const F = R(sim).fake;
+    const F = R(sim).fakes[0];
     const real = R(sim).artists.filter((a) => a !== F);
     voteWith(sim, (a) => (a === real[0] ? real[1] : real[0]));
     settle(sim);
@@ -2374,7 +2374,7 @@ test('fake-artist: #28 scoring text and narration fit the QM mode (no phantom �
     const c = sim.cue();
     const nm = (id) => sim.players.find((p) => p.id === id).name;
     if (qm === 'app') {
-      assert.ok(c.text.includes(`${nm(R(sim).fake)}得 2 分`), c.text);
+      assert.ok(c.text.includes(`${nm(R(sim).fakes[0])}得 2 分`), c.text);
       assert.ok(!c.text.includes('各得'), `one person never 「各得」: ${c.text}`);
     } else {
       assert.ok(c.text.includes(`出題者${nm(R(sim).qm)}各得 2 分`), c.text);
@@ -2416,7 +2416,7 @@ const PRESENT = (pid) => ({ type: '@present', pid });
 test('fake-artist D12: who voted for whom stays 7 s on the tally, and the result keeps every ballot', () => {
   assert.equal(game.TALLY_MS, 7000);
   const sim = atVote(5, { seed: 501 });
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   const real = R(sim).artists.filter((a) => a !== F);
   voteWith(sim, (a) => (a === real[0] ? real[1] : real[0]));
   assert.equal(phase(sim), 'tally');
@@ -2459,7 +2459,7 @@ test('fake-artist D3: the result moves on once every seat of the round has tappe
 
 test('fake-artist D4: an absent artist is not waited on to look, its strokes are skipped, it neither votes nor can be voted for', () => {
   const sim = mk(5, { seed: 520 });
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   const gone = R(sim).artists.find((a) => a !== F);
   for (const a of R(sim).artists) if (a !== gone) sim.act(a, { type: 'ready' });
   assert.equal(phase(sim), 'deal');
@@ -2484,7 +2484,7 @@ test('fake-artist D4: an absent artist is not waited on to look, its strokes are
 test('fake-artist D4: a drawer who leaves mid-turn is skipped; a voter who leaves closes the ballot it held up; @present brings it back', () => {
   const sim = mk(6, { seed: 530 });
   readyAll(sim);
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   const d = drawerOf(sim);
   if (d !== F) {
     assert.ok(sim.host(ABSENT(d)));
@@ -2507,12 +2507,12 @@ test('fake-artist D4: an absent fake (not yet caught) or question master voids t
   // the fake leaves while drawing: void, a fresh round under the same number, never the same seat as fake
   const a = mk(5, { seed: 540, config: { endMode: 'rounds', rounds: 2 } });
   readyAll(a);
-  const F = R(a).fake;
+  const F = R(a).fakes[0];
   assert.ok(a.host(ABSENT(F)));
   assert.equal(phase(a), 'deal');
   assert.equal(R(a).n, 1);
   assert.equal(R(a).redo, true);
-  assert.notEqual(R(a).fake, F);
+  assert.notEqual(R(a).fakes[0], F);
   assert.ok(!R(a).artists.includes(F), 'an absent seat sits the re-dealt round out');
   const h = a.state.history[0];
   assert.ok(h.voided && h.why === 'absent' && h.absent === F);
@@ -2528,7 +2528,7 @@ test('fake-artist D4: an absent fake (not yet caught) or question master voids t
   assert.ok(!R(q).artists.includes(qm));
   // a caught fake that leaves before its guess: no answer, the artists win
   const c = atVote(5, { seed: 542 });
-  const F2 = R(c).fake;
+  const F2 = R(c).fakes[0];
   allVote(c, F2);
   settle(c);
   assert.equal(phase(c), 'guess');
@@ -2540,7 +2540,7 @@ test('fake-artist D4: an absent fake (not yet caught) or question master voids t
   assert.ok(rv.lines.some((l) => l.includes('唔喺度')), rv.lines.join(' / '));
   // a fake that escaped and leaves during the tally keeps its win
   const e = atVote(5, { seed: 543 });
-  const F3 = R(e).fake;
+  const F3 = R(e).fakes[0];
   const real = R(e).artists.filter((x) => x !== F3);
   voteWith(e, (x) => (x === real[0] ? real[1] : real[0]));
   assert.equal(phase(e), 'tally');
@@ -2552,20 +2552,20 @@ test('fake-artist D4: an absent fake (not yet caught) or question master voids t
 
 test('fake-artist D4: the judge who leaves is replaced; @absent is refused when too few would draw', () => {
   const sim = atVote(6, { seed: 550 });
-  allVote(sim, R(sim).fake);
+  allVote(sim, R(sim).fakes[0]);
   settle(sim);
   assert.equal(phase(sim), 'guess');
   const j = R(sim).judge;
   assert.ok(sim.host(ABSENT(j)));
   assert.notEqual(R(sim).judge, j);
-  assert.ok(R(sim).judge !== R(sim).fake && !sim.state.absent[R(sim).judge]);
+  assert.ok(R(sim).judge !== R(sim).fakes[0] && !sim.state.absent[R(sim).judge]);
   assert.deepEqual(engine.focus(sim.state).pids, [R(sim).judge]);
   const three = mk(3, { seed: 551 });
   assert.equal(three.host(ABSENT('p1')), false, 'three artists is the minimum');
   const qm4 = mk(4, { seed: 552, config: { qm: 'player' } });
   assert.equal(qm4.host(ABSENT(R(qm4).artists[0])), false, 'a question master needs three artists');
   for (const junk of [null, undefined, 'ghost', 7]) assert.equal(sim.host(ABSENT(junk)), false);
-  assert.equal(sim.host(PRESENT(R(sim).fake)), false, 'a seat that is here cannot come back');
+  assert.equal(sim.host(PRESENT(R(sim).fakes[0])), false, 'a seat that is here cannot come back');
   assert.equal(sim.host(PRESENT(j)), true, 'the old judge is back (the new one keeps judging)');
 });
 
@@ -2594,8 +2594,8 @@ test('fake-artist D4: fuzz — random @absent / @present / @void-round keep lega
             }
             const f = engine.focus(st);
             if (f) assert.ok(!f.pids.some((p) => st.absent[p]), `focus names an absent seat in ${st.phase}`);
-            if (!['result', 'over'].includes(st.phase) && st.round.fake && st.round.caught !== true && !(st.phase === 'tally' && st.round.next === 'score')) {
-              assert.ok(!st.absent[st.round.fake], 'an undecided round never has an absent fake');
+            if (!['result', 'over'].includes(st.phase) && st.round.fakes[0] && st.round.caught !== true && !(st.phase === 'tally' && st.round.next === 'score')) {
+              assert.ok(!st.absent[st.round.fakes[0]], 'an undecided round never has an absent fake');
             }
           },
         });
@@ -2620,7 +2620,7 @@ test('fake-artist UI D3/D4/D6: 睇完 n / m after a short lock, the ballot keeps
         now: () => sim.now, components: fc.components, meta: game.meta, config: sim.config });
       return { me, root, ui, sent, fc, show() { ui.update(sim.view(me), { focus: sim.focus(), paused: false, ink: { epoch: sim.state.inkEpoch, strokes: [] } }); } };
     };
-    const gone = R(sim).artists.find((a) => a !== R(sim).fake && a !== 'p2' && a !== 'p4');
+    const gone = R(sim).artists.find((a) => a !== R(sim).fakes[0] && a !== 'p2' && a !== 'p4');
     sim.host(ABSENT(gone));
     const away = mountSeat(gone);
     away.show();
@@ -2635,7 +2635,7 @@ test('fake-artist UI D3/D4/D6: 睇完 n / m after a short lock, the ballot keeps
     const panel = watcher.fc.made.panels[0];
     assert.equal(panel.props.secretChoice, true, 'D6: your phone says 已投 ✓, never whom');
     assert.ok(!panel.props.candidates.includes(gone));
-    const F = R(sim).fake;
+    const F = R(sim).fakes[0];
     allVote(sim, R(sim).artists.find((a) => a !== F && !sim.state.absent[a]));
     settle(sim);
     assert.equal(phase(sim), 'result');
@@ -2681,20 +2681,20 @@ test('fake-artist one phone: #4 every stroke is a public step (the public card, 
   const v = sim.focus();
   assert.equal(v.open, undefined);
   assert.deepEqual([v.step, v.label], ['vote:1', '投票 · 全部投完先好講']);
-  allVote(sim, R(sim).fake);
+  allVote(sim, R(sim).fakes[0]);
   settle(sim);
   assert.equal(phase(sim), 'guess');
   // #29: the spoken guess lets the phone lie in the middle for the caught fake (the answer stays under the judge's cover)
   assert.deepEqual(sim.focus(), { pids: [R(sim).judge], open: true, label: '開口估題目' }, 'phones of their own: the judge');
-  assert.ok(engine.blocking(sim.state, R(sim).judge) && !engine.blocking(sim.state, R(sim).fake));
+  assert.ok(engine.blocking(sim.state, R(sim).judge) && !engine.blocking(sim.state, R(sim).fakes[0]));
   assert.ok(!sim.view(null).guess.handOver);
   assert.ok(!sim.cue().text.includes('判斷'), 'phones of their own: the old line');
   const typed = mk(5, { seed: 502, config: { guess: 'typed' } });
   toVote(typed);
-  allVote(typed, R(typed).fake);
+  allVote(typed, R(typed).fakes[0]);
   settle(typed);
-  assert.deepEqual(typed.focus(), { pids: [R(typed).fake], label: '打字估題目' }, 'typing a guess is private');
-  typed.act(R(typed).fake, { type: 'guess', text: '（亂估）' });
+  assert.deepEqual(typed.focus(), { pids: [R(typed).fakes[0]], label: '打字估題目' }, 'typing a guess is private');
+  typed.act(R(typed).fakes[0], { type: 'guess', text: '（亂估）' });
   assert.equal(typed.focus().step, 'judge', 'the judge’s own step');
 });
 
@@ -2737,7 +2737,7 @@ test('fake-artist one phone: U7 一齊指 — count, point, one person enters wh
   assert.equal(sim.state.cfg.vote, 'point');
   readyAll(sim);
   drawAll(sim);
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   const artists = R(sim).artists;
   assert.equal(phase(sim), 'vote');
   assert.equal(sim.focus(), null, 'nobody is handed the phone one by one');
@@ -2769,7 +2769,7 @@ test('fake-artist one phone: U7 一齊指 — count, point, one person enters wh
   readyAll(t);
   drawAll(t);
   const A = R(t).artists;
-  const fk = R(t).fake;
+  const fk = R(t).fakes[0];
   const other = A.find((p) => p !== fk);
   t.act(A[0], { type: 'count' });
   const rest = A.filter((p) => p !== fk && p !== other);
@@ -2934,7 +2934,7 @@ test('fake-artist ui one phone: 一齊指 on the table screen — 3-2-1 for ever
     assert.equal(big().textContent, '指！');
     const ok = () => uiButton(t.root, '確定');
     assert.equal(ok().disabled, true, 'every pointer has to be entered first');
-    const F = R(sim).fake;
+    const F = R(sim).fakes[0];
     // tap a chip per row: everybody points at the fake, the fake at someone else
     const rows = t.root.all().filter((n) => n.className === 'fk-point-row');
     assert.equal(rows.length, R(sim).artists.length);
@@ -2973,14 +2973,14 @@ test('fake-artist ui one phone: the look starts the walk, ballots say 「全部�
     const v = await mountFakeShared(dom, sim, R(sim).vote.voters[0]);
     uis.push(v.ui);
     assert.ok(v.root.visibleText().includes('投票中 — 全部投完先好講'), v.root.visibleText());
-    allVote(sim, R(sim).fake);
+    allVote(sim, R(sim).fakes[0]);
     settle(sim);
     assert.equal(phase(sim), 'guess');
     // re-run N1, spoken guess on one phone: the caught fake has the phone (named on the card), the picture in view,
     // says the guess, then hands it to the judge by name
-    const fakeName = sim.players.find((p) => p.id === R(sim).fake).name;
+    const fakeName = sim.players.find((p) => p.id === R(sim).fakes[0]).name;
     const judgeName = sim.players.find((p) => p.id === R(sim).judge).name;
-    const fk = await mountFakeShared(dom, sim, R(sim).fake);
+    const fk = await mountFakeShared(dom, sim, R(sim).fakes[0]);
     uis.push(fk.ui);
     let text = fk.root.visibleText();
     assert.ok(text.includes(`${fakeName} 望住幅畫，大聲講出佢估嘅題目`) && !text.includes('你'), text);
@@ -3231,7 +3231,7 @@ test('fake-artist, one phone through the real play screen: private deal walk, ev
     assert.notEqual(sim.view(null).vote.countAt, null);
     sim.now += 3500;
     await ph.render();
-    const F = R(sim).fake;
+    const F = R(sim).fakes[0];
     const fakeName = sim.players.find((p) => p.id === F).name;
     for (const row of ph.find((n) => n.cls.has('fk-point-row'))) {
       const chips = shFind(row, (n) => n.tag === 'button');
@@ -3282,10 +3282,10 @@ test('fake-artist one phone: re-run N1 — the spoken guess names the caught fak
   readyAll(sim);
   drawAll(sim);
   assert.ok(sim.act('p1', { type: 'start-vote' }));
-  allVote(sim, R(sim).fake);
+  allVote(sim, R(sim).fakes[0]);
   settle(sim);
   assert.equal(phase(sim), 'guess');
-  const F = R(sim).fake;
+  const F = R(sim).fakes[0];
   const J = R(sim).judge;
   const name = (pid) => sim.players.find((p) => p.id === pid).name;
   assert.deepEqual(sim.focus(), { pids: [F], open: true, label: '開口估題目' });
@@ -3323,4 +3323,751 @@ test('fake-artist: re-run #5 — every view (seats and table) names the roles in
   assert.deepEqual(list.roles.map((r) => [r.id, r.count]), [['artist', 4], ['fake', 1]]);
   const qm = mk(5, { seed: 533, config: { qm: 'player' } });
   assert.deepEqual(qm.view(null).rolesInPlay, [{ id: 'artist', count: 3 }, { id: 'fake', count: 1 }, { id: 'question-master', count: 1 }]);
+});
+
+// ============================================================
+// several fakes (config `fakes`): the N most voted are exposed, every exposed fake guesses once (all at once),
+// a fine fake (hidden or right) scores 1 and the QM 1 for it, every failed fake gives each real artist 1
+// ============================================================
+
+const nameIn = (sim, pid) => sim.players.find((p) => p.id === pid).name;
+/** A round at the vote with `k` fakes, forced to `set` (kept in seat order) when given. */
+function atVoteMany(n, k, { config = {}, seed = 1, set } = {}) {
+  const sim = toVote(mk(n, { seed, config: { fakes: k, ...config } }));
+  if (set) sim.state.round.fakes = R(sim).artists.filter((a) => set.includes(a));
+  return sim;
+}
+/** Every voter of the open ballot votes `map[voter]` (missing = abstains). */
+const castVotes = (sim, map) => { for (const a of R(sim).vote.voters) sim.act(a, { type: 'vote', target: map[a] ?? null }); return sim; };
+/** Votes so that exactly `outSet` are the most voted (each at least one vote, nobody else any). */
+function voteOut(sim, outSet) {
+  const map = {};
+  let i = 0;
+  for (const v of R(sim).vote.voters) {
+    let t = outSet[i % outSet.length];
+    if (t === v) { i += 1; t = outSet[i % outSet.length]; }
+    if (t === v) t = outSet.find((x) => x !== v);
+    map[v] = t;
+    i += 1;
+  }
+  return castVotes(sim, map);
+}
+/** One scored round: fakes `set`, the most voted `out`, then the judge rules each exposed fake (right if in `right`). */
+function scoreRound(sim, { set, out, right = [] }) {
+  R(sim).fakes = R(sim).artists.filter((a) => set.includes(a));
+  voteOut(sim, out);
+  assert.deepEqual(R(sim).out, R(sim).artists.filter((a) => out.includes(a)), 'the vote exposes exactly the planned seats');
+  settle(sim);
+  if (phase(sim) === 'guess') {
+    for (const g of R(sim).guesses.slice()) assert.ok(sim.act(R(sim).judge, { type: 'verdict', correct: right.includes(g.pid), fake: g.pid }));
+  }
+  assert.equal(phase(sim), 'result');
+  return R(sim).rv;
+}
+const deltaMap = (rv) => Object.fromEntries(rv.deltas.map((d) => [d.pid, d.delta]));
+
+test('fake-artist fakes: config — default 1 everywhere, presets keep 1, the field offers 1..max, validate refuses more, summary only when > 1', () => {
+  const { maxFakes, MAX_FAKES } = game;
+  assert.equal(MAX_FAKES, 3);
+  assert.deepEqual([2, 3, 4, 5, 6, 7, 8, 9, 10].map(maxFakes), [1, 1, 1, 1, 2, 2, 3, 3, 3], 'real artists stay at least fakes + 2');
+  for (let n = 3; n <= 10; n++) {
+    assert.equal(game.config.defaults(n).fakes, 1, `defaults(${n})`);
+    assert.equal(game.config.defaults(n, undefined, { singleDevice: true }).fakes, 1);
+    for (const p of game.config.presets(n)) assert.equal(p.cfg.fakes, 1, `preset ${p.id} keeps one fake`);
+  }
+  // the field: right after the QM choice, limited to what the artists hold (app QM: every seat draws)
+  const opts = (cfg, n) => game.config.fields(cfg, n).find((f) => f.key === 'fakes').options.map((o) => o.value);
+  const keys = game.config.fields(game.config.defaults(6), 6).map((f) => f.key);
+  assert.equal(keys[keys.indexOf('qm') + 1], 'fakes');
+  assert.deepEqual(opts(game.config.defaults(5), 5), [1]);
+  assert.deepEqual(opts(game.config.defaults(6), 6), [1, 2]);
+  assert.deepEqual(opts(game.config.defaults(8), 8), [1, 2, 3]);
+  assert.deepEqual(opts({ ...game.config.defaults(8), qm: 'player' }, 8), [1, 2], 'a human QM does not draw: 7 artists');
+  const over = game.config.fields({ ...game.config.defaults(6), fakes: 3 }, 6).find((f) => f.key === 'fakes');
+  assert.deepEqual(over.options.map((o) => o.label), ['1 個（標準）', '2 個', '3 個（人數唔夠）'], 'a value the table outgrew stays listed, marked');
+  // validate: the limit, with the QM counted out; junk is refused as a bad setting
+  const ok = (cfg, n) => game.config.validate({ ...game.config.defaults(n), ...cfg }, n);
+  assert.ok(ok({ fakes: 2 }, 6).ok);
+  assert.ok(ok({ fakes: 3 }, 8).ok);
+  assert.ok(ok({ fakes: 2, qm: 'player' }, 7).ok);
+  const bad = ok({ fakes: 2 }, 5);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.message, '5 個畫家最多 1 個假畫家：真畫家要比假畫家多最少 2 個。');
+  assert.equal(ok({ fakes: 2, qm: 'player' }, 6).ok, false, '5 artists with a human QM');
+  assert.equal(ok({ fakes: 3 }, 7).ok, false);
+  for (const junk of [0, 4, -1, 'x', 2.5]) assert.equal(ok({ fakes: junk }, 10).message, '「假畫家人數」設定唔啱。', String(junk));
+  assert.ok(ok({ fakes: '2' }, 6).ok, 'the select hands back strings');
+  // defaults: the last game's choice stays while it fits, shrinks with the table
+  assert.equal(game.config.defaults(8, { fakes: 3 }).fakes, 3);
+  assert.equal(game.config.defaults(7, { fakes: 3 }).fakes, 2);
+  assert.equal(game.config.defaults(5, { fakes: 3 }).fakes, 1);
+  assert.equal(game.config.defaults(8, { fakes: 2 }, { singleDevice: true }).fakes, 2, 'one phone keeps the choice');
+  // summary: a line only when it is not the standard game
+  const sum1 = game.config.summary(game.config.defaults(6), 6);
+  assert.ok(!sum1.some((l) => l.includes('個假畫家')), sum1.join(' | '));
+  assert.ok(game.config.summary({ ...game.config.defaults(6), fakes: 2 }, 6).includes('2 個假畫家（佢哋唔知對方係邊個）'));
+  // help texts follow the count
+  const f2 = game.config.fields({ ...game.config.defaults(8), fakes: 2 }, 8);
+  assert.match(f2.find((f) => f.key === 'fakes').help, /票數最多嘅 2 個算被揪出/);
+  assert.match(f2.find((f) => f.key === 'scoring').help, /每個冇事嘅假畫家 \+1/);
+  assert.match(f2.find((f) => f.key === 'tieRule').help, /票數最高嘅 2 個/);
+  assert.ok(game.rules.sections.some((s) => s.title === '幾個假畫家'));
+});
+
+test('fake-artist fakes: 2 and 3 fakes are dealt to distinct present artists in seat order; each sees only ✕, the QM sees them all', () => {
+  const seen = {};
+  for (const [n, k, qm] of [[6, 2, 'app'], [8, 3, 'app'], [9, 3, 'player'], [7, 2, 'player']]) {
+    for (let seed = 1; seed <= 30; seed++) {
+      const sim = mk(n, { seed: seed * 7 + n, config: { fakes: k, qm } });
+      if (phase(sim) === 'qm-input') sim.act(R(sim).qm, { type: 'qm-auto' });
+      const r = R(sim);
+      assert.equal(r.fakes.length, k);
+      assert.equal(new Set(r.fakes).size, k, 'distinct');
+      assert.deepEqual(r.fakes, r.artists.filter((a) => r.fakes.includes(a)), 'seat order');
+      assert.ok(!r.fakes.includes(r.qm), 'the QM is never a fake');
+      for (const f of r.fakes) seen[`${n}:${f}`] = (seen[`${n}:${f}`] ?? 0) + 1;
+      for (const pid of ids(sim)) {
+        const v = sim.view(pid);
+        assert.equal(v.fakeCount, k, 'how many fakes is public');
+        assert.deepEqual(v.fakes, [], 'nobody is named before the vote');
+        assert.equal(v.fake, null);
+        if (r.fakes.includes(pid)) {
+          assert.deepEqual(v.mine, { role: 'fake', theme: r.theme, word: null }, 'a fake sees the ✕ only — never the others');
+          assert.match(v.hintRoleText, /你唔知其他係邊個/);
+        } else if (pid === r.qm) {
+          assert.deepEqual(v.mine.fakes, r.fakes, 'the QM knows every fake');
+          assert.equal(v.mine.fake, r.fakes[0]);
+        } else {
+          assert.equal(v.mine.word, r.word);
+          assert.equal(v.mine.fakes, undefined);
+        }
+      }
+      assert.match(sim.cue().text, new RegExp(`有${k === 2 ? '兩' : '三'}個人係假畫家，佢哋唔知題目，亦唔知${k === 2 ? '另一個' : '其他'}假畫家係邊個`));
+    }
+  }
+  for (const n of [6, 8]) for (let i = 1; i <= n; i++) assert.ok(seen[`${n}:p${i}`] > 0, `p${i} is a fake sometimes (${n} players)`);
+  // the 💡 sheet: this table's cards, with counts
+  const sim = mk(6, { seed: 3, config: { fakes: 2 } });
+  assert.deepEqual(sim.view(null).rolesInPlay.map((r) => [r.id, r.name, r.count]), [['artist-many', '真畫家', 4], ['fake-many', '假畫家', 2]]);
+  assert.match(sim.view(null).rolesInPlay[0].text, /點贏：兩個假畫家都要被揪出兼估錯，真畫家先贏/);
+  const qm = mk(9, { seed: 3, config: { fakes: 3, qm: 'player' } });
+  assert.deepEqual(qm.view(null).rolesInPlay.map((r) => [r.id, r.count]), [['artist-many', 5], ['fake-many', 3], ['question-master-many', 1]]);
+  assert.equal(mk(6, { seed: 3 }).view(null).hintRoleText, undefined, 'one fake: the rules sheet as it is');
+});
+
+test('fake-artist fakes: cutVotes — the N most voted, ties on the cut all counted, nobody without a vote', () => {
+  const { cutVotes } = game;
+  const P = ['a', 'b', 'c', 'd', 'e'];
+  assert.deepEqual(cutVotes({ a: 3, b: 2, c: 1 }, 2, P), { sure: ['a'], edge: ['b'], over: false });
+  assert.deepEqual(cutVotes({ a: 2, b: 2, c: 2, d: 1 }, 2, P), { sure: [], edge: ['a', 'b', 'c'], over: true });
+  assert.deepEqual(cutVotes({ a: 3, b: 1, c: 1 }, 2, P), { sure: ['a'], edge: ['b', 'c'], over: true });
+  assert.deepEqual(cutVotes({ b: 1 }, 2, P), { sure: ['b'], edge: [], over: false }, 'fewer voted than places: all of them');
+  assert.deepEqual(cutVotes({}, 3, P), { sure: [], edge: [], over: false });
+  assert.deepEqual(cutVotes({ c: 2, a: 2, e: 2 }, 3, P), { sure: ['a', 'c', 'e'], edge: [], over: false }, 'seat order');
+  assert.deepEqual(cutVotes({ a: 2, b: 2 }, 1, P), { sure: [], edge: ['a', 'b'], over: true }, 'one fake: the tied top');
+  assert.deepEqual(cutVotes({ a: 2, b: 1 }, 1, P), { sure: [], edge: ['a'], over: false });
+});
+test('fake-artist fakes: exposure by tie rule — must-guess counts the whole tie, escape lets it off, revote re-votes for the places left', () => {
+  const run = (tieRule, votes, set = ['p2', 'p5'], second = null) => {
+    const sim = atVoteMany(6, 2, { seed: 11, config: { tieRule }, set });
+    castVotes(sim, votes);
+    if (second) {
+      assert.equal(R(sim).revotePending, true);
+      assert.equal(sim.view('p1').fake, null, 'nobody named while the second ballot is pending');
+      settle(sim);
+      assert.equal(phase(sim), 'revote');
+      second(sim);
+    }
+    return R(sim);
+  };
+  // clear: the two most voted are both fakes
+  let r = run('must-guess', { p1: 'p2', p2: 'p5', p3: 'p2', p4: 'p5', p5: 'p2', p6: 'p5' });
+  assert.deepEqual([r.out, r.exposed, r.caught], [['p2', 'p5'], ['p2', 'p5'], true]);
+  // one of the two most voted is a fake
+  r = run('must-guess', { p1: 'p2', p2: 'p3', p3: 'p2', p4: 'p2', p5: 'p3', p6: 'p1' });
+  assert.deepEqual([r.out, r.exposed], [['p2', 'p3'], ['p2']]);
+  // nobody voted at all
+  r = run('must-guess', {});
+  assert.deepEqual([r.out, r.exposed, r.caught], [[], [], false]);
+  // a three-way tie on the cut (2 places)
+  const tie3 = { p1: 'p2', p2: 'p3', p3: 'p5', p4: 'p2', p5: 'p3', p6: 'p5' };
+  r = run('must-guess', tie3);
+  assert.deepEqual([r.out, r.exposed], [['p2', 'p3', 'p5'], ['p2', 'p5']]);
+  r = run('escape', tie3);
+  assert.deepEqual([r.out, r.exposed, r.caught], [[], [], false]);
+  r = run('revote', tie3, undefined, (sim) => {
+    assert.deepEqual(R(sim).vote.candidates, ['p2', 'p3', 'p5']);
+    assert.deepEqual(R(sim).vote.voters, ['p1', 'p4', 'p6']);
+    castVotes(sim, { p1: 'p2', p4: 'p3', p6: 'p2' });
+  });
+  assert.deepEqual([r.out, r.exposed], [['p2', 'p3'], ['p2']], 'the second ballot fills both places');
+  r = run('revote', tie3, undefined, (sim) => castVotes(sim, { p1: 'p2', p4: 'p3', p6: 'p5' }));
+  assert.deepEqual([r.out, r.exposed], [['p2', 'p3', 'p5'], ['p2', 'p5']], 'tied again: the whole tie counts (must-guess)');
+  // one sure place and a tie for the last
+  const edge = { p1: 'p2', p2: 'p1', p3: 'p2', p4: 'p2', p5: 'p3', p6: 'p5' };
+  r = run('must-guess', edge);
+  assert.deepEqual([r.out, r.exposed], [['p1', 'p2', 'p3', 'p5'], ['p2', 'p5']]);
+  r = run('escape', edge);
+  assert.deepEqual([r.out, r.exposed], [['p2'], ['p2']], 'escape: only the sure place');
+  r = run('revote', edge, undefined, (sim) => {
+    assert.deepEqual(R(sim).vote.candidates, ['p1', 'p3', 'p5']);
+    assert.deepEqual(R(sim).vote.voters, ['p2', 'p4', 'p6'], 'everybody outside the tie re-votes, the sure one too');
+    castVotes(sim, { p2: 'p5', p4: 'p5', p6: 'p1' });
+  });
+  assert.deepEqual([r.out, r.exposed], [['p2', 'p5'], ['p2', 'p5']], 'one place left, filled by the second ballot');
+  // revote with no fake in the tie: nothing to re-vote about
+  r = run('revote', edge, ['p2', 'p4']);
+  assert.deepEqual([r.out, r.exposed, r.revotePending], [['p1', 'p2', 'p3', 'p5'], ['p2'], false]);
+});
+
+test('fake-artist fakes: exposure oracle — random ballots for 2 and 3 fakes match an independent count', () => {
+  const rng = mulberry32(77);
+  for (let i = 0; i < 300; i++) {
+    const k = 2 + (i % 2);
+    const n = k === 2 ? 6 + (i % 3) : 8 + (i % 3);
+    const tieRule = ['must-guess', 'escape'][Math.floor(i / 2) % 2];
+    const sim = atVoteMany(n, k, { seed: i + 1, config: { tieRule } });
+    const r0 = R(sim);
+    const map = {};
+    for (const v of r0.vote.voters) {
+      const opts = r0.vote.candidates.filter((c) => c !== v);
+      map[v] = rng() < 0.1 ? null : opts[Math.floor(rng() * opts.length)];
+    }
+    castVotes(sim, map);
+    const counts = {};
+    for (const t of Object.values(map)) if (t) counts[t] = (counts[t] ?? 0) + 1;
+    const ranked = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+    let want;
+    if (ranked.length <= k) want = ranked;
+    else {
+      const line = counts[ranked[k - 1]];
+      const above = ranked.filter((p) => counts[p] > line);
+      const at = ranked.filter((p) => counts[p] === line);
+      want = above.length + at.length > k && tieRule === 'escape' ? above : [...above, ...at];
+    }
+    const r = R(sim);
+    assert.deepEqual(r.out, r.artists.filter((a) => want.includes(a)), `case ${i}: ${JSON.stringify(counts)}`);
+    assert.deepEqual(r.exposed, r.fakes.filter((f) => want.includes(f)));
+    assert.equal(r.caught, r.exposed.length > 0);
+    assert.equal(r.next, r.exposed.length ? 'guess' : 'score');
+  }
+});
+
+test('fake-artist fakes: the scoring table — the research sample for 2 fakes, and the same rule for 3', () => {
+  // indexes into the round's artists; the fakes are artists 1 and 3
+  const cases = [
+    // both exposed, both wrong → every real artist +2
+    { out: [1, 3], right: [], artists: 2, fake: {}, qm: 0, outcome: 'guess-wrong' },
+    // both exposed, both right → fakes +1 each, QM +2
+    { out: [1, 3], right: [1, 3], artists: 0, fake: { 1: 1, 3: 1 }, qm: 2, outcome: 'guess-right' },
+    // both exposed, one right → artists +1, the right fake +1, QM +1
+    { out: [1, 3], right: [1], artists: 1, fake: { 1: 1 }, qm: 1, outcome: 'split' },
+    // one exposed and wrong, the other hidden → artists +1, hidden fake +1, QM +1
+    { out: [1, 2], right: [], artists: 1, fake: { 3: 1 }, qm: 1, outcome: 'split' },
+    // one exposed and right, the other hidden → as if nobody was exposed
+    { out: [1, 2], right: [1], artists: 0, fake: { 1: 1, 3: 1 }, qm: 2, outcome: 'guess-right' },
+    // nobody exposed → fakes +1 each, QM +2
+    { out: [0, 2], right: [], artists: 0, fake: { 1: 1, 3: 1 }, qm: 2, outcome: 'escaped' },
+  ];
+  for (const qmMode of ['player', 'app']) {
+    for (const c of cases) {
+      const sim = mk(qmMode === 'player' ? 7 : 6, { seed: 5, config: { fakes: 2, qm: qmMode } });
+      toVote(sim);
+      const A = R(sim).artists;
+      const set = [A[1], A[3]];
+      const rv = scoreRound(sim, { set, out: c.out.map((i) => A[i]), right: c.right.map((i) => A[i]) });
+      const d = deltaMap(rv);
+      const label = `${qmMode} ${JSON.stringify(c)}`;
+      assert.equal(rv.outcome, c.outcome, label);
+      for (const a of A.filter((x) => !set.includes(x))) assert.equal(d[a] ?? 0, c.artists, `${label}: real artist`);
+      for (const [i, f] of set.entries()) assert.equal(d[f] ?? 0, c.fake[[1, 3][i]] ?? 0, `${label}: fake`);
+      if (R(sim).qm) assert.equal(d[R(sim).qm] ?? 0, c.qm, `${label}: QM`);
+      assert.equal(rv.fakeSide, c.outcome !== 'guess-wrong');
+      assert.deepEqual(rv.winners, c.outcome === 'guess-wrong' ? A.filter((x) => !set.includes(x)) : [...set, ...(R(sim).qm ? [R(sim).qm] : [])]);
+      assert.deepEqual(rv.fakes, set);
+      assert.equal(rv.fake, set[0], 'the first fake, as one fake always had it');
+      assert.deepEqual(rv.exposed, set.filter((f) => rv.out.includes(f)));
+      assert.ok(rv.lines.length >= 4 && rv.lines.every((l) => typeof l === 'string' && l));
+      for (const f of set) assert.ok(rv.lines[1].includes(nameIn(sim, f)), 'the reveal names every fake');
+      if (c.outcome === 'split') assert.ok(rv.lines.includes('真畫家要個個假畫家都被揪出兼估錯先贏。'));
+      // stats: every fine fake counts as a fake win, every exposed one as caught
+      const st = sim.state.stats;
+      for (const f of set) {
+        assert.equal(st[f].fake, 1);
+        assert.equal(st[f].caught, rv.exposed.includes(f) ? 1 : 0);
+        assert.equal(st[f].fakeWins, d[f] ? 1 : 0);
+      }
+    }
+  }
+  // three fakes: the same rule — two fail, one hidden → each real artist +2, the hidden one +1
+  const sim = mk(8, { seed: 9, config: { fakes: 3 } });
+  toVote(sim);
+  const A = R(sim).artists;
+  const rv = scoreRound(sim, { set: [A[0], A[2], A[4]], out: [A[0], A[2], A[5]] });
+  const d = deltaMap(rv);
+  assert.equal(rv.outcome, 'split');
+  for (const a of [A[1], A[3], A[5], A[6], A[7]]) assert.equal(d[a], 2);
+  assert.equal(d[A[4]], 1);
+  assert.equal(d[A[0]] ?? 0, 0);
+  // all three exposed and wrong → +3 each, the artists win
+  const all = mk(8, { seed: 9, config: { fakes: 3 } });
+  toVote(all);
+  const B = R(all).artists;
+  const rv3 = scoreRound(all, { set: [B[0], B[2], B[4]], out: [B[0], B[2], B[4]] });
+  assert.equal(rv3.outcome, 'guess-wrong');
+  assert.equal(deltaMap(rv3)[B[1]], 3);
+  assert.equal(rv3.fakeSide, false);
+});
+
+test('fake-artist fakes: 唔計分 — the artists win only if every fake is exposed and wrong; otherwise the fakes (and the QM) win together', () => {
+  for (const [out, right, artistsWin] of [[[1, 3], [], true], [[1, 3], [3], false], [[1, 2], [], false], [[0, 2], [], false]]) {
+    const sim = mk(7, { seed: 6, config: { fakes: 2, qm: 'player', scoring: 'none', rounds: 2 } });
+    toVote(sim);
+    const A = R(sim).artists;
+    const set = [A[1], A[3]];
+    const rv = scoreRound(sim, { set, out: out.map((i) => A[i]), right: right.map((i) => A[i]) });
+    assert.deepEqual(rv.deltas, [], 'no points');
+    const real = A.filter((a) => !set.includes(a));
+    assert.deepEqual(rv.winners, artistsWin ? real : [...set, R(sim).qm]);
+    for (const p of ids(sim)) assert.equal(sim.state.wins[p], rv.winners.includes(p) ? 1 : 0);
+    assert.ok(rv.lines.at(-1).startsWith('唔計分：'));
+    assert.deepEqual(sim.state.scores, Object.fromEntries(ids(sim).map((p) => [p, 0])));
+  }
+});
+test('fake-artist fakes: spoken guess — every exposed fake at once, the judge rules each (`fake`), the host and autoAct settle what is left as wrong', () => {
+  const sim = atVoteMany(6, 2, { seed: 21, set: ['p2', 'p5'] });
+  voteOut(sim, ['p2', 'p5']);
+  settle(sim);
+  assert.equal(phase(sim), 'guess');
+  const J = R(sim).judge;
+  assert.equal(J, 'p1', 'the host judges when it is not exposed');
+  assert.deepEqual(R(sim).guesses.map((g) => g.pid), ['p2', 'p5']);
+  const cue = sim.cue().text;
+  assert.ok(cue.includes(`${nameIn(sim, 'p2')}、${nameIn(sim, 'p5')}被揪出嚟喇！每人有一次機會：數三、二、一，一齊大聲講出你估嘅題目。`), cue);
+  assert.deepEqual(sim.focus(), { pids: [J], open: true, label: '開口估題目' });
+  assert.deepEqual(sim.legal(J), [
+    { type: 'verdict', correct: true, fake: 'p2' }, { type: 'verdict', correct: false, fake: 'p2' },
+    { type: 'verdict', correct: true, fake: 'p5' }, { type: 'verdict', correct: false, fake: 'p5' }]);
+  assert.deepEqual(engine.autoAct(clone(sim.state), J, sim.ctx()), { type: 'verdict', correct: false, fake: 'p2' });
+  for (const f of ['p2', 'p5']) {
+    const v = sim.view(f);
+    assert.deepEqual(v.fakes, ['p2', 'p5'], 'the exposed fakes are public');
+    assert.equal(v.hint, '你被揪出：同其他被揪出嘅一齊大聲講出你估嘅題目，得一次。');
+    assert.equal(v.guess.word, undefined);
+  }
+  assert.equal(sim.view(J).guess.word, R(sim).word);
+  assert.equal(sim.view(J).hint, '聽佢哋估咗乜，逐個判：啱㩒「啱」，唔啱㩒「錯」。');
+  // a verdict on somebody who is not guessing changes nothing; the second fake first is fine
+  assert.equal(sim.act(J, { type: 'verdict', correct: true, fake: 'p3' }), false);
+  assert.equal(sim.act('p3', { type: 'verdict', correct: true, fake: 'p5' }), false, 'only the judge rules');
+  assert.ok(sim.act(J, { type: 'verdict', correct: true, fake: 'p5' }));
+  assert.equal(phase(sim), 'guess');
+  assert.equal(sim.act(J, { type: 'verdict', correct: false, fake: 'p5' }), false, 'a ruled guess stays ruled');
+  assert.equal(sim.view('p3').guess.list.find((g) => g.pid === 'p5').correct, true);
+  assert.ok(sim.act(J, { type: 'verdict', correct: false }), 'no `fake`: the first guess still open');
+  assert.equal(phase(sim), 'result');
+  assert.deepEqual(R(sim).rv.guesses.map((g) => [g.pid, g.correct, g.by]), [['p2', false, 'judge'], ['p5', true, 'judge']]);
+  assert.equal(R(sim).rv.outcome, 'split');
+  // the host's 下一步 settles every open guess as wrong (never hands a fake a win)
+  const h = atVoteMany(6, 2, { seed: 21, set: ['p2', 'p5'] });
+  voteOut(h, ['p2', 'p5']);
+  settle(h);
+  h.act('p1', { type: 'verdict', correct: true, fake: 'p2' });
+  h.cueDone();
+  assert.ok(h.host({ type: ACT.NEXT }));
+  assert.equal(phase(h), 'result');
+  assert.deepEqual(R(h).rv.guesses.map((g) => [g.pid, g.correct, g.by]), [['p2', true, 'judge'], ['p5', false, 'auto']]);
+  // the host is an exposed fake: the next artist after the first exposed fake judges, never an exposed one
+  const e = atVoteMany(6, 2, { seed: 21, set: ['p1', 'p2'] });
+  voteOut(e, ['p1', 'p2']);
+  settle(e);
+  assert.equal(R(e).judge, 'p3');
+});
+
+test('fake-artist fakes: typed guess — hidden until every exposed fake has sent; matches score themselves, the rest go to the judge', () => {
+  const sim = atVoteMany(6, 2, { seed: 22, config: { guess: 'typed' }, set: ['p3', 'p5'] });
+  voteOut(sim, ['p3', 'p5']);
+  settle(sim);
+  assert.equal(phase(sim), 'guess');
+  assert.deepEqual(sim.focus(), { pids: ['p3', 'p5'], label: '打字估題目' });
+  assert.ok(sim.cue().text.includes('每人有一次機會，各自喺手機打出你估嘅題目，全部人打完先會公開。'));
+  assert.equal(sim.view('p3').guess.canGuess, true);
+  assert.equal(sim.view('p3').hint, '你被揪出：打出你估嘅題目，一次機會；全部人打完先公開。');
+  assert.deepEqual(sim.legal('p3'), [{ type: 'guess', text: R(sim).word }, { type: 'guess', text: '（亂估）' }]);
+  assert.deepEqual(engine.autoAct(clone(sim.state), 'p3', sim.ctx()), { type: 'guess', text: '' });
+  assert.ok(sim.act('p3', { type: 'guess', text: '秘密估' }));
+  assert.equal(phase(sim), 'guess');
+  assert.equal(sim.act('p3', { type: 'guess', text: '再估' }), false, 'one guess each');
+  assert.deepEqual(sim.focus(), { pids: ['p5'], label: '打字估題目' });
+  assert.equal(sim.view('p3').guess.canGuess, false);
+  assert.equal(sim.view('p3').hint, '打咗喇，等其他被揪出嘅假畫家打完。');
+  assert.equal(sim.view('p3').guess.list[0].text, '秘密估', 'your own guess, to you');
+  for (const p of ['p1', 'p2', 'p4', 'p5', 'p6', null]) {
+    assert.ok(!JSON.stringify(sim.view(p)).includes('秘密估'), `${p} cannot read a guess before the last one is in`);
+    assert.deepEqual(sim.view(p).guess.list.map((g) => [g.pid, g.sent, g.correct]), [['p3', true, null], ['p5', false, null]]);
+  }
+  assert.ok(sim.act('p5', { type: 'guess', text: R(sim).word }));
+  assert.equal(phase(sim), 'judge', 'one did not match: the judge decides that one');
+  const J = R(sim).judge;
+  assert.deepEqual(sim.legal(J), [{ type: 'verdict', correct: true, fake: 'p3' }, { type: 'verdict', correct: false, fake: 'p3' }]);
+  assert.deepEqual(sim.view('p1').guess.list.map((g) => [g.pid, g.text, g.correct, g.by]), [['p3', '秘密估', null, null], ['p5', R(sim).word, true, 'match']]);
+  assert.match(sim.cue().text, /判斷吓佢估啱唔啱/, 'one guess left to rule');
+  assert.ok(sim.act(J, { type: 'verdict', correct: false, fake: 'p3' }));
+  assert.equal(phase(sim), 'result');
+  assert.equal(R(sim).rv.outcome, 'split');
+  assert.equal(R(sim).rv.guess.text, '秘密估', 'rv.guess: the first guess');
+  // both match: straight to the result
+  const both = atVoteMany(6, 2, { seed: 22, config: { guess: 'typed' }, set: ['p3', 'p5'] });
+  voteOut(both, ['p3', 'p5']);
+  settle(both);
+  both.act('p5', { type: 'guess', text: R(both).word });
+  both.act('p3', { type: 'guess', text: R(both).alt[0] });
+  assert.equal(phase(both), 'result');
+  assert.equal(R(both).rv.outcome, 'guess-right');
+  // host 下一步 while one still types: no answer (wrong); the other typed guess still goes to the judge
+  const h = atVoteMany(6, 2, { seed: 22, config: { guess: 'typed' }, set: ['p3', 'p5'] });
+  voteOut(h, ['p3', 'p5']);
+  settle(h);
+  h.act('p3', { type: 'guess', text: '近義詞' });
+  h.cueDone();
+  assert.ok(h.host({ type: ACT.NEXT }));
+  assert.equal(phase(h), 'judge');
+  assert.deepEqual(R(h).guesses.map((g) => [g.pid, g.correct, g.by]), [['p3', null, null], ['p5', false, 'none']]);
+  h.cueDone();
+  assert.ok(h.host({ type: ACT.NEXT }));
+  assert.equal(phase(h), 'result');
+  assert.deepEqual(R(h).rv.guesses.map((g) => [g.pid, g.correct, g.by]), [['p3', false, 'auto'], ['p5', false, 'none']]);
+  assert.equal(R(h).rv.outcome, 'guess-wrong');
+});
+
+test('fake-artist fakes: absent — any fake before the vote is settled voids the round (history names them all); after it, a hidden one changes nothing', () => {
+  // during the draw: a fake leaves → the round is dealt again, every fake in the recap
+  const d = mk(7, { seed: 31, config: { fakes: 2 } });
+  readyAll(d);
+  const set = R(d).fakes.slice();
+  assert.ok(d.host(ABSENT(set[1])));
+  const h = d.state.history.at(-1);
+  assert.equal(h.voided, true);
+  assert.deepEqual(h.fakes, set);
+  assert.equal(h.fake, set[0]);
+  assert.equal(R(d).nFakes, 2, '6 present artists still hold two fakes');
+  assert.ok(!R(d).fakes.includes(set[1]));
+  const block = game.engine.result({ ...clone(d.state), phase: 'over' }).lines[0];
+  for (const f of set) assert.ok(block.includes(nameIn(d, f)), block);
+  // two more away: 5 present artists → the next deal has one fake (and says so)
+  const five = mk(7, { seed: 32, config: { fakes: 2 } });
+  const real = R(five).artists.filter((a) => !R(five).fakes.includes(a));
+  assert.ok(five.host(ABSENT(real[0])));
+  assert.ok(five.host(ABSENT(real[1])));
+  assert.equal(R(five).nFakes, 2, 'the round in play keeps its deal');
+  five.host({ type: ACT.VOID_ROUND });
+  assert.equal(R(five).nFakes, 1);
+  assert.equal(R(five).fakes.length, 1);
+  assert.equal(five.view(null).fakeCount, 1);
+  assert.match(five.cue().text, /有一個人係假畫家，佢唔知題目。/);
+  // during the vote: a hidden fake leaves → void
+  const v = atVoteMany(6, 2, { seed: 33, set: ['p2', 'p5'] });
+  v.act('p1', { type: 'vote', target: 'p2' });
+  assert.ok(v.host(ABSENT('p5')));
+  assert.equal(v.state.history.at(-1).voided, true);
+  // settled with one exposed and one hidden: the hidden one leaves → nothing changes for the guess
+  const g = atVoteMany(6, 2, { seed: 34, set: ['p2', 'p5'] });
+  voteOut(g, ['p2', 'p3']);
+  assert.equal(phase(g), 'tally');
+  assert.ok(g.host(ABSENT('p5')));
+  assert.equal(phase(g), 'tally', 'decided already: no void');
+  settle(g);
+  assert.equal(phase(g), 'guess');
+  assert.deepEqual(R(g).guesses.map((x) => x.pid), ['p2']);
+  assert.ok(g.act(R(g).judge, { type: 'verdict', correct: false }));
+  assert.equal(R(g).rv.outcome, 'split', 'the hidden fake still did fine (it was never exposed)');
+  // an exposed fake leaves mid-guess: no answer for it; the other one still guesses
+  const x = atVoteMany(6, 2, { seed: 35, set: ['p2', 'p5'] });
+  voteOut(x, ['p2', 'p5']);
+  settle(x);
+  assert.ok(x.host(ABSENT('p5')));
+  assert.equal(phase(x), 'guess');
+  assert.deepEqual(R(x).guesses.map((q) => [q.pid, q.correct, q.by]), [['p2', null, null], ['p5', false, 'away']]);
+  assert.deepEqual(x.legal(R(x).judge), [{ type: 'verdict', correct: true, fake: 'p2' }, { type: 'verdict', correct: false, fake: 'p2' }]);
+  // the judge leaves: replaced, never by an exposed fake
+  assert.ok(x.host(ABSENT('p1')));
+  assert.ok(!['p1', 'p2', 'p5'].includes(R(x).judge));
+  assert.ok(x.act(R(x).judge, { type: 'verdict', correct: true, fake: 'p2' }));
+  assert.equal(R(x).rv.outcome, 'split');
+  assert.ok(R(x).rv.lines.some((l) => l.includes('唔喺度，冇估到，當估錯')));
+});
+
+test('fake-artist fakes: one phone — 一齊指 by default, the spoken guess card names the first exposed fake (steady), the judge gets the phone', () => {
+  const sim = onePhone(8, { fakes: 3 }, 41);
+  assert.equal(sim.config.fakes, 3);
+  assert.equal(sim.state.cfg.vote, 'point');
+  readyAll(sim);
+  drawAll(sim);
+  R(sim).fakes = ['p2', 'p4', 'p6'];
+  assert.ok(sim.act('p1', { type: 'count' }));
+  sim.tick(4000);
+  const votes = { p1: 'p2', p2: 'p4', p3: 'p2', p4: 'p6', p5: 'p4', p6: 'p2', p7: 'p6', p8: 'p4' };
+  assert.ok(sim.act('p3', { type: 'point', votes }));
+  assert.deepEqual(R(sim).exposed, ['p2', 'p4', 'p6']);
+  settle(sim);
+  assert.equal(phase(sim), 'guess');
+  const J = R(sim).judge;
+  const f = sim.focus();
+  assert.deepEqual(f, { pids: ['p2'], open: true, label: '開口估題目' });
+  assert.equal(sim.view(null).guess.handOver, true);
+  const hint = sim.view('p2').hint;
+  assert.ok(hint.startsWith(`${nameIn(sim, 'p2')}、${nameIn(sim, 'p4')}、${nameIn(sim, 'p6')}：`) && hint.includes(nameIn(sim, J)) && !hint.includes('你'), hint);
+  assert.ok(Array.from(hint).length <= 40, hint);
+  assert.ok(sim.cue().text.includes(`講完交俾${nameIn(sim, J)}判斷`));
+  assert.ok(engine.blocking(sim.state, J));
+  assert.ok(sim.act(J, { type: 'verdict', correct: false, fake: 'p4' }));
+  assert.deepEqual(sim.focus(), f, 'the gate does not move while the judge rules one by one');
+  sim.act(J, { type: 'verdict', correct: false, fake: 'p2' });
+  sim.act(J, { type: 'verdict', correct: false, fake: 'p6' });
+  assert.equal(phase(sim), 'result');
+  assert.equal(R(sim).rv.outcome, 'guess-wrong');
+  assert.equal(deltaMap(R(sim).rv).p1, 3);
+});
+test('fake-artist fakes: fuzz in every mode with 2 and 3 fakes — always finishes, honest legalActions, the right count dealt, hidden fakes never in anybody’s view', () => {
+  const modes = [
+    { n: 6, k: 2, config: {} },
+    { n: 7, k: 2, config: { qm: 'player', guess: 'typed', tieRule: 'revote' } },
+    { n: 8, k: 3, config: { draw: 'paper', vote: 'point', tieRule: 'escape' } },
+    { n: 9, k: 3, config: { qm: 'player', scoring: 'none', guess: 'typed', vote: 'point', tieRule: 'revote' } },
+    { n: 10, k: 3, config: { endMode: 'rounds', rounds: 3, tieRule: 'revote', antiStreak: true } },
+    { n: 8, k: 2, single: true, config: {} },
+    { n: 8, k: 3, single: true, config: { vote: 'ballot', guess: 'typed', tieRule: 'revote' } },
+  ];
+  const outcomes = new Set();
+  for (const m of modes) {
+    for (let seed = 1; seed <= 6; seed++) {
+      const base = m.single ? game.config.defaults(m.n, undefined, { singleDevice: true }) : game.config.defaults(m.n);
+      const sim = new Sim(game, { n: m.n, seed: seed * 13 + m.n, config: { ...base, fakes: m.k, target: 4, ...m.config }, banks });
+      const check = (s) => {
+        const st = s.state;
+        const r = st.round;
+        if (!r.word) return;
+        assert.equal(r.fakes.length, r.nFakes);
+        assert.equal(new Set(r.fakes).size, r.fakes.length);
+        assert.ok(r.fakes.every((f) => r.artists.includes(f)));
+        const done = ['result', 'over'].includes(st.phase);
+        const hidden = done ? [] : r.fakes.filter((f) => !(r.exposed ?? []).includes(f));
+        for (const pid of [...ids(s), null]) {
+          if (pid === r.qm) continue;
+          const v = engine.view(st, pid);
+          assert.ok(Array.from(v.hint).length <= 40, v.hint);
+          for (const h of hidden) {
+            if (h === pid) continue;
+            assert.ok(!v.fakes.includes(h) && v.fake !== h, `${pid} sees hidden fake ${h} in ${st.phase}`);
+            assert.ok(!(v.guess?.fakes ?? []).includes(h));
+          }
+        }
+        if (st.phase === 'result' && r.rv) {
+          outcomes.add(r.rv.outcome);
+          assert.deepEqual(r.rv.fakes, r.fakes);
+          const failed = r.fakes.filter((f) => r.rv.exposed.includes(f) && !r.rv.guesses.some((g) => g.pid === f && g.correct));
+          assert.equal(r.rv.fakeSide, failed.length < r.fakes.length);
+        }
+      };
+      const res = sim.runRandom({ onStep: check });
+      assert.ok(res.result.winners.length >= 1);
+      for (const h of sim.state.history) if (!h.voided) assert.ok(h.fakes.length >= 1);
+    }
+  }
+  assert.ok(outcomes.has('split') && outcomes.has('escaped'), [...outcomes].join(','));
+});
+
+test('fake-artist fakes: privacy — swapping a hidden fake for another artist changes no view but the QM’s and the fakes’ own', () => {
+  let checked = 0;
+  for (const [n, k] of [[6, 2], [8, 3]]) {
+    for (let seed = 1; seed <= 5; seed++) {
+      const sim = mk(n, { seed: seed * 17, config: { fakes: k, tieRule: ['must-guess', 'revote', 'escape'][seed % 3], guess: seed % 2 ? 'typed' : 'spoken' } });
+      const check = (s) => {
+        const st = s.state;
+        const r = st.round;
+        if (!r.word || ['result', 'over'].includes(st.phase)) return;
+        const exposed = r.exposed ?? [];
+        const hidden = r.fakes.filter((f) => !exposed.includes(f));
+        const outs = r.out ?? [];
+        const reals = r.artists.filter((a) => !r.fakes.includes(a));
+        for (const h of hidden) {
+          for (const X of [...reals, null]) {
+            const y = reals.find((a) => a !== X && !outs.includes(a) && a !== r.judge);
+            if (!y) continue;
+            const alt = clone(st);
+            alt.round.fakes = alt.round.artists.filter((a) => a === y || (r.fakes.includes(a) && a !== h));
+            assert.deepEqual(engine.view(alt, X), engine.view(st, X), `${X} learns who the hidden fake is (${st.phase})`);
+            checked += 1;
+          }
+          // a fake's own screen does not depend on who the other fakes are
+          for (const F of hidden.filter((f) => f !== h)) {
+            const y = reals.find((a) => !outs.includes(a) && a !== r.judge);
+            if (!y) continue;
+            const alt = clone(st);
+            alt.round.fakes = alt.round.artists.filter((a) => a === y || (r.fakes.includes(a) && a !== h));
+            assert.deepEqual(engine.view(alt, F), engine.view(st, F), `fake ${F} learns another fake (${st.phase})`);
+          }
+        }
+      };
+      sim.runRandom({ onStep: check });
+    }
+  }
+  assert.ok(checked > 500, String(checked));
+});
+
+test('fake-artist fakes: carry and antiStreak cover every fake of the last round', () => {
+  const g1 = mk(8, { seed: 51, config: { fakes: 2, endMode: 'rounds', rounds: 1 } });
+  playRound(g1);
+  allNext(g1);
+  const carry = g1.result().carry;
+  const last = g1.state.history.at(-1);
+  assert.deepEqual(carry, { lastFake: last.fakes[0], nextQm: null, lastFakes: last.fakes });
+  let hit = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const s = new Sim(game, { n: 8, seed, config: { ...game.config.defaults(8), fakes: 2, antiStreak: true }, banks, carry: { lastFake: 'p1', lastFakes: ['p1', 'p2'] } });
+    assert.deepEqual(s.state.lastFakes, ['p1', 'p2']);
+    if (R(s).fakes.some((f) => ['p1', 'p2'].includes(f))) hit++;
+  }
+  assert.equal(hit, 0, 'last round’s fakes sit out while enough are left');
+  // one fake: the carry keeps its old shape
+  const one = mk(4, { seed: 1, config: { endMode: 'rounds', rounds: 1 } });
+  playRound(one);
+  allNext(one);
+  assert.deepEqual(Object.keys(one.result().carry), ['lastFake', 'nextQm']);
+});
+
+test('fake-artist fakes: a host snapshot from before several fakes (round.fake / guess / lastFake) still plays on', () => {
+  const sim = mk(5, { seed: 61 });
+  toVote(sim);
+  allVote(sim, R(sim).fakes[0]);
+  settle(sim);
+  assert.equal(phase(sim), 'guess');
+  const F = R(sim).fakes[0];
+  // rewrite the state into the old shape
+  const st = sim.state;
+  st.lastFake = null;
+  delete st.lastFakes;
+  const r = st.round;
+  r.fake = F;
+  for (const k of ['fakes', 'nFakes', 'exposed', 'out', 'cut', 'guesses']) delete r[k];
+  r.guess = { text: '', correct: null, by: null };
+  const v = sim.view(r.judge);
+  assert.equal(v.fake, F);
+  assert.equal(v.guess.canJudge, true);
+  assert.deepEqual(sim.focus().pids, [r.judge]);
+  assert.ok(sim.act(r.judge, { type: 'verdict', correct: false }));
+  assert.equal(phase(sim), 'result');
+  assert.deepEqual(R(sim).fakes, [F]);
+  assert.equal(R(sim).rv.fake, F);
+  assert.equal(R(sim).rv.outcome, 'guess-wrong');
+  assert.deepEqual(sim.state.lastFakes, [F]);
+  assert.equal(sim.state.lastFake, undefined);
+  allNext(sim);
+  assert.ok(['deal', 'over'].includes(phase(sim)));
+});
+
+test('fake-artist fakes: cues, hints and the result lines say it in the plural; one fake keeps its words', async () => {
+  const S = await import('../js/games/fake-artist/script.js');
+  const nm = (p) => ({ a: '阿明', b: '小美', c: '阿B' }[p] ?? p);
+  assert.equal(S.cueDeal({ n: 1, theme: '動物', qm: '' }), '第 1 局。主題係「動物」。有一個人係假畫家，佢唔知題目。每個人㩒住張卡睇自己嘅，睇完㩒睇完喇。');
+  assert.match(S.cueDeal({ n: 1, theme: '動物', qm: '', fakes: 3 }), /有三個人係假畫家，佢哋唔知題目，亦唔知其他假畫家係邊個。/);
+  assert.equal(S.cueTally({ top: ['a'], caught: true, fake: 'a', revote: false }, nm), '最高票係阿明。阿明係假畫家！');
+  assert.equal(S.cueTally({ top: ['a'], caught: true, fake: 'a', revote: false, fakes: 2, exposed: ['a'], out: ['a', 'c'], tied: [] }, nm),
+    '揪出咗阿明、阿B。阿明係假畫家！仲有一個假畫家冇被揪出。');
+  assert.equal(S.cueTally({ top: ['a', 'b', 'c'], caught: null, fake: null, revote: true, fakes: 2, exposed: [], out: [], tied: ['a', 'b', 'c'] }, nm),
+    '平票：阿明、小美、阿B。其他人要喺佢哋入面再投一次。');
+  assert.equal(S.cueTally({ top: [], caught: false, fake: null, revote: false, fakes: 2 }, nm), '冇人投票，假畫家全部逃過一劫。');
+  assert.equal(S.cueJudge('阿明'), '阿明，判斷吓佢估啱唔啱。');
+  assert.equal(S.cueJudge('阿明', true), '阿明，判斷吓佢哋估啱唔啱。');
+  assert.equal(S.cueGuess({ fake: 'a', mode: 'typed' }, nm), '阿明被揪出嚟喇！阿明有一次機會，喺手機打出你估嘅題目。');
+  const rv = { outcome: 'split', word: '貓', fake: 'a', fakes: ['a', 'b'], exposed: ['a'], guesses: [{ pid: 'a', correct: false }], scoring: 'points', qm: null,
+    deltas: [{ pid: 'b', delta: 1, role: 'fake' }, { pid: 'c', delta: 1, role: 'artist' }] };
+  assert.equal(S.cueResult(rv, nm), '假畫家贏，因為小美冇事。題目係貓，假畫家係阿明、小美。小美得 1 分。每個真畫家得 1 分。');
+  // hints (≤ 40, the same for a fake and a real artist before the vote)
+  const sim = atVoteMany(6, 2, { seed: 71, set: ['p2', 'p5'] });
+  assert.equal(sim.view('p2').hint, sim.view('p3').hint);
+  assert.equal(sim.view('p3').hint, '有兩個假畫家：揀一個你最肯定嘅；唔可以投自己。');
+  voteOut(sim, ['p2', 'p3']);
+  settle(sim);
+  assert.equal(sim.view('p4').hint, '被揪出嘅假畫家每人估一次；真畫家要個個假畫家都揪出兼估錯先贏。');
+  assert.equal(sim.view('p5').hint, sim.view('p4').hint, 'the hidden fake reads what the table reads');
+  // the recap: both fakes on the round line, the why line names who was exposed and who not
+  sim.act(R(sim).judge, { type: 'verdict', correct: false });
+  allNext(sim);
+  const lines = engine.result({ ...clone(sim.state), phase: 'over' }).lines;
+  assert.ok(lines[0].includes(`假畫家：${nameIn(sim, 'p2')}、${nameIn(sim, 'p5')}`) && lines[0].includes('有假畫家冇事，假畫家贏'), lines[0]);
+  assert.ok(lines[1].includes(`揪到 ${nameIn(sim, 'p2')}（${nameIn(sim, 'p5')} 冇被揪出）`), lines[1]);
+});
+
+test('fake-artist fakes UI: the QM card names every fake, the tally names the exposed, the judge rules each row with two taps, typed guesses stay hidden, the result marks all', async () => {
+  const dom = installDom();
+  const uis = [];
+  const shown = (n) => { for (let x = n; x; x = x.parent) if (x.hidden) return false; return true; };
+  try {
+    // the QM's card lists all three; a fake's card says it does not know the others
+    const q = mk(9, { seed: 81, config: { fakes: 3, qm: 'player' } });
+    q.act(R(q).qm, { type: 'qm-auto' });
+    const qmUi = await mountFakeArtistSeat(dom, q, R(q).qm);
+    uis.push(qmUi.ui);
+    assert.ok(qmUi.root.textContent.includes(`假畫家：${R(q).fakes.map((f) => nameIn(q, f)).join('、')}`));
+    const fk = await mountFakeArtistSeat(dom, q, R(q).fakes[1]);
+    uis.push(fk.ui);
+    assert.ok(fk.root.textContent.includes('呢局有 3 個假畫家，你唔知其他係邊個。'));
+
+    // spoken: the tally, then one row per exposed fake for the judge
+    const sim = atVoteMany(6, 2, { seed: 82, set: ['p2', 'p5'] });
+    const watcher = await mountFakeArtistSeat(dom, sim, 'p3');
+    uis.push(watcher.ui);
+    voteOut(sim, ['p2', 'p5']);
+    watcher.show();
+    assert.ok(watcher.root.visibleText().includes(`🎯 揪到假畫家：${nameIn(sim, 'p2')}、${nameIn(sim, 'p5')}！`));
+    assert.ok(watcher.root.visibleText().includes('票數最高嘅 2 個算被揪出'));
+    settle(sim);
+    const j = await mountFakeArtistSeat(dom, sim, R(sim).judge);
+    uis.push(j.ui);
+    assert.ok(j.root.visibleText().includes(`🕶️ ${nameIn(sim, 'p2')}、${nameIn(sim, 'p5')} 係假畫家！每人有一次機會估題目`));
+    const rows = j.root.all().filter((n) => n.className === 'fk-judge-row');
+    assert.equal(rows.length, 2);
+    uiButtons(rows[0]).find((b) => b.textContent.includes('啱')).click();
+    uiButton(rows[0], '再㩒一下').click();
+    assert.deepEqual(j.sent.pop(), { type: 'verdict', correct: true, fake: 'p2' });
+    sim.act(R(sim).judge, { type: 'verdict', correct: true, fake: 'p2' });
+    j.show();
+    const btns0 = rows[0].all().find((n) => n.className === 'fk-judgebtns');
+    assert.ok(!shown(btns0) && rows[0].visibleText().includes('✅ 啱'), 'a ruled row shows its verdict, no buttons');
+    uiButtons(rows[1]).find((b) => b.textContent.includes('錯')).click();
+    uiButton(rows[1], '再㩒一下').click();
+    assert.deepEqual(j.sent.pop(), { type: 'verdict', correct: false, fake: 'p5' }, 'the next row is not locked by the first verdict');
+    sim.act(R(sim).judge, { type: 'verdict', correct: false, fake: 'p5' });
+    const res = await mountFakeArtistSeat(dom, sim, 'p3');
+    uis.push(res.ui);
+    const facts = res.root.all().find((n) => n.className === 'fk-facts');
+    assert.ok(facts.textContent.includes(`${nameIn(sim, 'p2')}、${nameIn(sim, 'p5')}`), facts.textContent);
+    assert.equal((res.root.all().find((n) => n.className === 'fk-legend').textContent.match(/🕶️/g) ?? []).length, 2);
+
+    // typed: nobody reads a guess before the last exposed fake has sent
+    const t = atVoteMany(6, 2, { seed: 83, config: { guess: 'typed' }, set: ['p3', 'p5'] });
+    voteOut(t, ['p3', 'p5']);
+    settle(t);
+    t.act('p3', { type: 'guess', text: '秘密估' });
+    const own = await mountFakeArtistSeat(dom, t, 'p3');
+    const other = await mountFakeArtistSeat(dom, t, 'p1');
+    const still = await mountFakeArtistSeat(dom, t, 'p5');
+    uis.push(own.ui, other.ui, still.ui);
+    assert.ok(own.root.visibleText().includes('你估咗「秘密估」'));
+    assert.ok(!other.root.textContent.includes('秘密估') && !still.root.textContent.includes('秘密估'));
+    assert.ok(other.root.visibleText().includes('已交 ✓') && other.root.visibleText().includes('打緊…'));
+    assert.ok(uiButton(still.root, '就係呢個'), 'the other exposed fake still types');
+  } finally {
+    for (const ui of uis) ui.destroy();
+    dom.restore();
+  }
+});
+
+test('fake-artist fakes: review fixes — the revote wording is plural-aware, the tally count is not claimed when fewer are out', async () => {
+  const S = await import('../js/games/fake-artist/script.js');
+  assert(S.cueRevote({ fakes: 1 }).includes('冇被指嘅人'), 'one fake keeps its words');
+  assert(!S.cueRevote({ fakes: 2 }).includes('冇被指嘅人') && S.cueRevote({ fakes: 2, pass: true }).includes('唔喺平票入面嘅人'), 'plural revote cue');
+  assert(!S.cuePoint({ second: true, fakes: 3 }).includes('冇被指嘅人'), 'plural pointing revote cue');
+  assert(S.hintFor({ phase: 'revote', fakes: 2, point: true }).includes('唔喺平票入面嘅人'), 'plural hint');
 });

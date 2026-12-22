@@ -17,6 +17,13 @@
 // 睇完. An absent FAKE (before it is caught) or question master voids the round, like 呢鋪唔計; a fake that leaves
 // after being caught simply gives no answer (a wrong guess). Later rounds deal around them (never fake, never QM).
 //
+// Several fakes (`fakes` 1–3, the research's [HOUSE] two-fake variant, generalised): the real artists stay at least
+// fakes + 2. Each fake only sees the ✕ (nobody learns who the other fakes are). Everyone still casts ONE vote; the
+// `fakes` most-voted players are "exposed" (ties on the cut decided by `tieRule`), every exposed fake gets one
+// guess (all at once), and a fake that is hidden or guessed right scores 1 (the QM 1 per such fake) while each fake
+// that is exposed and wrong gives every real artist 1. The artists win the round only if every fake is exposed and
+// every guess is wrong. One fake plays exactly as before (2 points, the same texts). docs/games/fake-artist.md §3.10.
+//
 // The shared drawing never enters state (DESIGN §15.10). In 📱 phone mode the UI sends
 // { type: 'stroke', length } after its Canvas finished a stroke; in 📝 paper mode the
 // drawer sends { type: 'done' } after drawing on the real paper.
@@ -34,12 +41,23 @@ const PRESENT = ACT.PRESENT ?? '@present';
 export const MIN_STROKE_LEN = 20;     // 0–1000 canvas units: a shorter stroke is an accidental tap (Canvas undoes it)
 const STROKE_SLACK = 10;              // the engine only refuses a stroke shorter than this (the Canvas is the real gate)
 export const TALLY_MS = 7000;         // who voted for whom stays this long before the next step (D12; the result keeps it)
-const FAKE_PTS = 2;                   // fake artist and question master when the fake side wins
-const ARTIST_PTS = 1;                 // every real artist when the artists win
+const FAKE_PTS = 2;                   // fake artist and question master when the fake side wins (one fake)
+const FAKE_PTS_MANY = 1;              // several fakes: each hidden / right fake, and the QM once per such fake
+const ARTIST_PTS = 1;                 // every real artist when the artists win (several fakes: per fake that failed)
 const THEME_MAX = 12;
 const WORD_MAX = 16;
 const MIN_ARTISTS = 3;
-const RANGES = { laps: [1, 3], target: [1, 15], rounds: [0, 20], turnSecs: [0, 60] };
+export const MAX_FAKES = 3;
+const RANGES = { laps: [1, 3], target: [1, 15], rounds: [0, 20], turnSecs: [0, 60], fakes: [1, MAX_FAKES] };
+
+/**
+ * The most fakes `a` artists can hold: the real artists stay at least fakes + 2 (2 fakes from 6 artists, 3 from 8).
+ * One fake is always allowed (3–5 artists play the one-fake game as they always did).
+ */
+export function maxFakes(a) {
+  return Math.max(1, Math.min(MAX_FAKES, Math.floor((Number(a) - 2) / 2) || 0));
+}
+const fakePts = (n) => (n > 1 ? FAKE_PTS_MANY : FAKE_PTS);
 const SCORING_MODES = ['points', 'none'];   // points-v1 (v1 print, first to target) · none-v2 (later prints: no points)
 const DRAW_MODES = ['phone', 'paper'];
 const QM_MODES = ['app', 'player'];
@@ -245,6 +263,13 @@ export const rules = {
       + '・先到目標分數（預設 5 分）贏；同一局有幾個人超過，最高分贏，同分就一齊贏。\n'
       + '・亦可以改做打固定局數，玩完比總分。\n'
       + '・「唔計分」（新版盒嘅玩法）：每局淨係分邊隊贏；打完指定局數，贏得最多局嘅人贏。' },
+    { title: '幾個假畫家', body:
+      '人多可以揀多過一個假畫家（設定「假畫家人數」）：6 個畫家或以上可以有 2 個，8 個或以上可以有 3 個；真畫家永遠比假畫家多最少 2 個。\n'
+      + '・每個假畫家都只係見到 ✕，唔知其他假畫家係邊個。\n'
+      + '・投票照舊每人一票。票數最多嗰幾個人（有幾多個假畫家就幾多個）算被揪出；喺界線上平票就睇「平票點算」：現行規則平票嘅都算被揪出；舊版規則平票嗰幾個唔算；民間玩法唔喺平票嗰幾個入面嘅人（包括最高票嗰啲）喺平票嗰幾個入面再投一次。\n'
+      + '・每個被揪出嘅假畫家都有一次機會估題目，大家一齊估：開口講就數三、二、一一齊講，判斷嗰個人逐個㩒啱或者錯；打字就各自喺手機打，全部打完先公開。\n'
+      + '・計分：冇被揪出或者估中嘅假畫家每個 +1，出題者（如果有）每個咁嘅假畫家 +1；每個被揪出又估錯嘅假畫家，每個真畫家 +1。\n'
+      + '・邊隊贏：要揪晒所有假畫家，而且佢哋個個都估錯，真畫家先贏；否則假畫家一隊（連出題者）贏。「唔計分」就淨係睇呢個。' },
     { title: '有人部手機冇電', body:
       '房主可以㩒「呢鋪唔計」：呢局作廢、冇人得分，換下一個出題者重新派過題目。局數照計返。\n'
       + '睇緊結果嗰陣，呢局已經計咗分，唔可以作廢；大家㩒「睇完」就得。\n'
@@ -266,7 +291,7 @@ export const rules = {
 // ---------- config ----------
 
 const DEFAULTS = Object.freeze({
-  draw: 'phone', qm: 'app', laps: 2, tieRule: 'must-guess', guess: 'spoken', scoring: 'points',
+  draw: 'phone', qm: 'app', fakes: 1, laps: 2, tieRule: 'must-guess', guess: 'spoken', scoring: 'points',
   endMode: 'target', target: 5, rounds: 0, first: 'qm', turnSecs: 0, antiStreak: false,
   topics: Object.freeze({ cats: Object.freeze([]), levels: Object.freeze([]) }),
   vote: 'ballot',
@@ -348,6 +373,23 @@ function headcountLine(cfg, n) {
   return `${n} 人：${who} — ${headcountWhy(a)}`;
 }
 
+/**
+ * 假畫家人數: 1–3, but only as many as keep the real artists at fakes + 2 or more (a value the table has outgrown
+ * stays listed, marked, so the form never shows something else than what validate() refuses).
+ */
+function fakesField(m, a) {
+  const max = maxFakes(a);
+  const top = Math.max(max, m.fakes);
+  const options = Array.from({ length: top }, (_, i) => i + 1).map((k) => ({
+    value: k, label: k === 1 ? '1 個（標準）' : k > max ? `${k} 個（人數唔夠）` : `${k} 個`,
+  }));
+  const help = m.fakes > 1
+    ? `${m.fakes} 個假畫家，佢哋唔知對方係邊個。每人照投一票，票數最多嘅 ${m.fakes} 個算被揪出，每個被揪出嘅假畫家估一次題目；要揪晒、個個估錯，真畫家先贏。`
+    : max > 1 ? `人多可以加假畫家：${a} 個畫家最多 ${max} 個。真畫家永遠比假畫家多最少 2 個。`
+      : '6 個畫家或以上先可以有多過一個假畫家（真畫家要比假畫家多最少 2 個）。';
+  return { key: 'fakes', label: '假畫家人數', type: 'select', help, options };
+}
+
 /** Why this head-count plays the way it does (research: best 6–7, ties common with 4 voters, hard to catch from 9). */
 function headcountWhy(a) {
   return a <= 3 ? '人少，假畫家好易俾人睇穿'
@@ -372,23 +414,24 @@ export const config = {
     if (c.qm === 'player' && n < MIN_ARTISTS + 1) c.qm = 'app';
     if (env && env.singleDevice) { c.qm = 'app'; c.turnSecs = 0; c.vote = 'point'; c.passPhone = true; }
     else if (env && c.passPhone) { c.vote = 'ballot'; c.passPhone = false; }
+    c.fakes = Math.min(c.fakes, maxFakes(artistsFor(c, n)));   // a smaller table: as many fakes as still fit
     return c;
   },
 
-  /** Head-count presets with a reason (BACKLOG #8); each cfg is a patch over the current config. */
+  /** Head-count presets with a reason (BACKLOG #8); each cfg is a patch over the current config. Every preset is a one-fake game. */
   presets(n) {
     const a = n;                                        // with the app as QM every seat draws
     const out = [
       { id: 'standard', label: '標準', reason: `${n} 人：人人都畫，先到 5 分 — ${headcountWhy(a)}`,
-        cfg: { draw: 'phone', qm: 'app', laps: 2, scoring: 'points', endMode: 'target', target: 5 } },
-      { id: 'paper', label: '紙筆', reason: '有紙有筆：大家望住同一張紙，手機淨係派題同投票', cfg: { draw: 'paper' } },
+        cfg: { draw: 'phone', qm: 'app', fakes: 1, laps: 2, scoring: 'points', endMode: 'target', target: 5 } },
+      { id: 'paper', label: '紙筆', reason: '有紙有筆：大家望住同一張紙，手機淨係派題同投票', cfg: { draw: 'paper', fakes: 1 } },
     ];
     if (n >= 5) {                                       // the official minimum with a question master is 5
-      out.push({ id: 'host', label: '輪流出題', reason: '官方玩法：輪流做出題者，佢唔畫，但知邊個係假畫家', cfg: { qm: 'player' } });
+      out.push({ id: 'host', label: '輪流出題', reason: '官方玩法：輪流做出題者，佢唔畫，但知邊個係假畫家', cfg: { qm: 'player', fakes: 1 } });
     }
     out.push(
-      { id: 'quick', label: '快玩', reason: '時間唔多：淨係玩 3 局，比總分', cfg: { scoring: 'points', endMode: 'rounds', rounds: 3 } },
-      { id: 'noscore', label: '唔計分', reason: '新版盒玩法：每局淨係分勝負，每人一局', cfg: { scoring: 'none', rounds: 0 } },
+      { id: 'quick', label: '快玩', reason: '時間唔多：淨係玩 3 局，比總分', cfg: { scoring: 'points', endMode: 'rounds', rounds: 3, fakes: 1 } },
+      { id: 'noscore', label: '唔計分', reason: '新版盒玩法：每局淨係分勝負，每人一局', cfg: { scoring: 'none', rounds: 0, fakes: 1 } },
     );
     return out;
   },
@@ -400,7 +443,7 @@ export const config = {
     }
     const c = isObj(cfg) ? cfg : {};
     const label = {
-      draw: '畫法', qm: '出題方式', laps: '畫幾圈', tieRule: '平票點算', guess: '估題目方式', scoring: '計分', endMode: '結束方式',
+      draw: '畫法', qm: '出題方式', fakes: '假畫家人數', laps: '畫幾圈', tieRule: '平票點算', guess: '估題目方式', scoring: '計分', endMode: '結束方式',
       target: '目標分數', rounds: '局數', first: '邊個先畫', turnSecs: '每筆限時', antiStreak: '假畫家唔連續做', topics: '題目類別',
       vote: '投票方式', passPhone: '一部手機',
     };
@@ -413,6 +456,9 @@ export const config = {
     }
     const m = norm(c, n);
     const a = artistsFor(m, n);
+    if (m.fakes > maxFakes(a)) {
+      return { ok: false, message: `${a} 個畫家最多 ${maxFakes(a)} 個假畫家：真畫家要比假畫家多最少 2 個。`, warnings };
+    }
     if (a <= 3) {
       warnings.push(m.qm === 'player'
         ? `出題者 + ${a} 個畫家：官方最少要 5 人，假畫家好易俾人睇穿`
@@ -441,6 +487,7 @@ export const config = {
           : '手機由詞庫抽題目，主題係詞庫類別；人人都畫、人人都投票。',
         options: [{ value: 'app', label: '手機出題（人人都畫）' },
           ...(n >= MIN_ARTISTS + 1 ? [{ value: 'player', label: '輪流有人出題（出題者唔畫）' }] : [])] },
+      fakesField(m, a),
       { key: 'laps', label: '畫幾圈', type: 'int', min: 1, max: 3,
         help: `官方畫 2 圈。${a} 個畫家共 ${a * m.laps} 筆。` },
       { key: 'vote', label: '投票方式', type: 'select',
@@ -449,7 +496,7 @@ export const config = {
           : '每人喺手機秘密投（一部手機就輪流投，全部投完先好講）。',
         options: [{ value: 'ballot', label: '各自喺手機投（秘密）' }, { value: 'point', label: '一齊指（3、2、1）' }] },
       { key: 'tieRule', label: '平票點算', type: 'select',
-        help: '最高票平手嗰陣，假畫家算唔算被揪出。',
+        help: m.fakes > 1 ? `票數最高嘅 ${m.fakes} 個入面有平票（多過 ${m.fakes} 個人平手）嗰陣點算。` : '最高票平手嗰陣，假畫家算唔算被揪出。',
         options: [{ value: 'must-guess', label: '現行官方：假畫家喺最高票入面就要估' },
           { value: 'escape', label: '舊版：平票當冇揪到' },
           { value: 'revote', label: '民間：平票再投一次' }] },
@@ -459,9 +506,11 @@ export const config = {
       { key: 'scoring', label: '計分', type: 'select',
         help: m.scoring === 'none'
           ? '新版盒冇分數：每局淨係分邊隊贏。打完指定局數，贏得最多局嘅人贏。'
-          : m.qm === 'player'
-            ? '舊版盒有分：假畫家同出題者贏各 +2，真畫家贏每人 +1。'
-            : '舊版盒有分：假畫家贏 +2，真畫家贏每人 +1。',
+          : m.fakes > 1
+            ? `舊版盒有分（${m.fakes} 個假畫家）：每個冇事嘅假畫家 +1${m.qm === 'player' ? '，出題者跟住每個 +1' : ''}；每個估錯嘅假畫家，每個真畫家 +1。`
+            : m.qm === 'player'
+              ? '舊版盒有分：假畫家同出題者贏各 +2，真畫家贏每人 +1。'
+              : '舊版盒有分：假畫家贏 +2，真畫家贏每人 +1。',
         options: [{ value: 'points', label: '計分（舊版）' }, { value: 'none', label: '唔計分（新版：每局分勝負）' }] },
     ];
     if (m.scoring === 'points') {
@@ -469,7 +518,7 @@ export const config = {
         options: [{ value: 'target', label: '先到目標分數' }, { value: 'rounds', label: '打固定局數' }] });
     }
     if (m.endMode === 'target') {
-      out.push({ key: 'target', label: '目標分數', type: 'int', min: 1, max: 15, help: '官方係 5 分。假畫家贏 +2，真畫家贏每人 +1。' });
+      out.push({ key: 'target', label: '目標分數', type: 'int', min: 1, max: 15, help: m.fakes > 1 ? '官方係 5 分。幾個假畫家：每個冇事嘅假畫家 +1，每個估錯嘅假畫家令每個真畫家 +1。' : '官方係 5 分。假畫家贏 +2，真畫家贏每人 +1。' });
     } else {
       out.push({ key: 'rounds', label: '打幾多局', type: 'int', min: 0, max: 20,
         help: `0＝每人一局（而家 ${n} 局）。玩完${m.scoring === 'none' ? '贏得最多局' : '最高分'}嘅人贏。` });
@@ -493,6 +542,7 @@ export const config = {
   summary(cfg, n) {
     const m = norm(cfg, n);
     const lines = [headcountLine(m, n)];
+    if (m.fakes > 1) lines.push(`${m.fakes} 個假畫家（佢哋唔知對方係邊個）`);
     lines.push(m.draw === 'paper' ? '實體紙筆（手機報輪到邊個）' : '手機畫板');
     lines.push(`每人畫 ${m.laps} 圈`);
     if (m.vote === 'point') lines.push('一齊指（3、2、1）投票');
@@ -561,6 +611,39 @@ const here = (s, list) => list.filter((p) => !isAbsent(s, p));
 const minPresent = (s) => MIN_ARTISTS + (s.cfg.qm === 'player' ? 1 : 0);
 /** Who reads the result and taps 睇完: the round's artists and its question master, if they are at the table. */
 const readers = (s) => here(s, [...s.round.artists, ...(s.round.qm ? [s.round.qm] : [])]);
+/** The round's fakes in seat order (PRIVATE). A state from before several fakes had `fake` alone. */
+const fakesOf = (r) => (Array.isArray(r?.fakes) ? r.fakes : r?.fake ? [r.fake] : []);
+/** How many fakes this round has (public): dealt, or — before the deal — what the deal will give. */
+const fakeCount = (r) => fakesOf(r).length || r?.nFakes || 1;
+/** The exposed fakes (public once the vote is settled; [] before that). */
+const exposedOf = (r) => (Array.isArray(r?.exposed) ? r.exposed : r?.caught === true ? fakesOf(r) : []);
+/** Is the vote settled (who is exposed is known, no second ballot pending)? */
+const settled = (r) => Array.isArray(r?.exposed) || r?.caught === true || (r?.caught === false && !r?.revotePending);
+/** The guesses of the exposed fakes: [{ pid, text, sent, correct, by }] (a state from before had one `guess`). */
+function guessesOf(r) {
+  if (Array.isArray(r?.guesses)) return r.guesses;
+  if (r?.guess && fakesOf(r)[0]) {
+    const g = r.guess;
+    return [{ pid: fakesOf(r)[0], text: g.text ?? '', sent: g.correct != null || !!g.text, correct: g.correct ?? null, by: g.by ?? null }];
+  }
+  return [];
+}
+/** The first guess still waiting for a verdict (or null). */
+const pendingGuess = (r) => guessesOf(r).find((g) => g.correct === null) ?? null;
+
+/**
+ * A host snapshot saved before several fakes existed (restored after an update): bring it to today's shape once,
+ * before an action changes it. Reading functions (view, cue, focus…) cope with either shape on their own.
+ */
+function upgrade(s) {
+  if (!Array.isArray(s.lastFakes)) { s.lastFakes = typeof s.lastFake === 'string' ? [s.lastFake] : []; delete s.lastFake; }
+  const r = s.round;
+  if (!r) return s;
+  if (!Array.isArray(r.fakes)) { r.fakes = fakesOf(r).slice(); delete r.fake; }
+  if (r.exposed === undefined) r.exposed = settled(r) ? exposedOf(r).slice() : null;
+  if (!('guesses' in r)) { r.guesses = r.guess ? guessesOf(r) : null; delete r.guess; }
+  return s;
+}
 
 /** Seats after `pid`, going round the table, excluding `pid`. */
 function after(order, pid) {
@@ -623,12 +706,25 @@ function drawEntry(s, ctx) {
   return { theme: e.cat, word: e.w, alt: Array.isArray(e.alt) ? e.alt.filter((a) => typeof a === 'string') : [], cat: e.cat, level: e.level };
 }
 
-function pickFake(s, ctx) {
+/** How many fakes a deal over these present artists gets: the setting, as far as the table still fits it. */
+const fakesFor = (s, present) => Math.min(s.cfg.fakes ?? 1, maxFakes(present.length));
+
+/** The round's fakes, uniformly at random among the present artists, in seat order. */
+function pickFakes(s, ctx) {
   const r = s.round;
   let pool = here(s, r.artists);
-  // optional anti-streak: only while at least 3 candidates remain, so it never comes close to naming the fake
-  if (s.cfg.antiStreak && s.lastFake && pool.includes(s.lastFake) && pool.length - 1 >= 3) pool = pool.filter((p) => p !== s.lastFake);
-  return pool[rint(ctx.rng, pool.length)];
+  const k = fakesFor(s, pool);
+  r.nFakes = k;
+  // optional anti-streak: last round's fakes sit out only while enough candidates remain: 3 with one fake, and
+  // 2k + 1 with several (5 for two, 7 for three), so a real artist still cannot pin the new fakes down
+  const last = s.lastFakes ?? [];
+  const keep = pool.filter((p) => !last.includes(p));
+  if (s.cfg.antiStreak && keep.length < pool.length && keep.length >= (k === 1 ? 3 : 2 * k + 1)) pool = keep;
+  if (k === 1) return [pool[rint(ctx.rng, pool.length)]];
+  const left = pool.slice();
+  const out = [];
+  for (let i = 0; i < k; i++) out.push(left.splice(rint(ctx.rng, left.length), 1)[0]);
+  return r.artists.filter((p) => out.includes(p));
 }
 
 // ---------- round flow ----------
@@ -652,11 +748,13 @@ function startRound(s, ctx, redo = false) {
   s.round = {
     n: s.roundNo, key: s.started, redo, qm, artists,
     seen: {},                // result: pid → true, tapped 睇完 (public)
-    theme: '', word: '', alt: [], fake: null,
+    theme: '', word: '', alt: [],
+    fakes: [], nFakes: fakesFor(s, artists),   // fakes PRIVATE (seat order); how many of them is public
     draft: null, draftSeq: 0, acks: {},
     turnOrder: [], turn: 0, strokes: [],
-    vote: null, tally1: null, tally2: null, caught: null, revotePending: false, next: null,
-    judge: null, guess: null, rv: null,
+    vote: null, tally1: null, tally2: null, cut: null, revotePending: false, next: null,
+    caught: null, exposed: null, out: null,    // once the vote is settled: any fake exposed, which fakes, everyone counted as exposed
+    judge: null, guesses: null, rv: null,
   };
   clearTimer(s);
   s.ending = false;
@@ -670,7 +768,7 @@ function dealWord(s, ctx, e) {
   r.word = e.word;
   r.alt = e.alt;
   r.draft = null;
-  r.fake = pickFake(s, ctx);
+  r.fakes = pickFakes(s, ctx);
   r.acks = {};
   s.phase = 'deal';
   clearTimer(s);
@@ -741,7 +839,7 @@ function startVote(s, ctx) {
 
 function startRevote(s, ctx) {
   const r = s.round;
-  const top = r.tally1.top;
+  const top = cutOf(r).edge;                               // the tied on the cut (one fake: the tied top)
   r.vote = newVote(s, 2, here(s, r.artists).filter((a) => !top.includes(a)), top.slice());
   s.phase = 'revote';
   clearTimer(s);
@@ -763,11 +861,45 @@ function pointEntry(v, votes) {
 
 const allVoted = (v) => v.voters.every((p) => p in v.votes);
 
-/** Close the ballot: tally, decide whether the fake is caught (tie rule), show the result for a few seconds. */
+/**
+ * The `k` most-voted of `pool` (seat order), ties on the cut all counted: `sure` are strictly above the cut, `edge`
+ * sit on it; `over` = the tie on the cut holds more players than there are places. Nobody without a vote is ever in.
+ * One fake (k = 1): `edge` is the tied top, `over` a tie at the top.
+ */
+export function cutVotes(counts, k, pool) {
+  const voted = pool.filter((p) => (counts[p] ?? 0) > 0).sort((a, b) => counts[b] - counts[a]);   // stable: seat order
+  if (voted.length <= k) return { sure: voted, edge: [], over: false };
+  const line = counts[voted[k - 1]];
+  const sure = voted.filter((p) => counts[p] > line);
+  const edge = voted.filter((p) => counts[p] === line);
+  return { sure, edge, over: sure.length + edge.length > k };
+}
+
+/** The first ballot's cut, kept for a second ballot (a state from before kept only the tied top). */
+const cutOf = (r) => r.cut ?? { sure: [], edge: r.tally1?.top?.slice() ?? [], over: (r.tally1?.top?.length ?? 0) > 1 };
+
+/** The vote is settled: `out` (everybody counted as exposed) decides which fakes are exposed. */
+function settleVote(r, out) {
+  const fakes = fakesOf(r);
+  r.out = r.artists.filter((p) => out.includes(p));
+  r.exposed = fakes.filter((f) => out.includes(f));
+  r.caught = r.exposed.length > 0;
+  r.revotePending = false;
+  r.next = r.exposed.length ? 'guess' : 'score';
+}
+
+/**
+ * Close the ballot: tally, decide who is exposed (tie rule), show the result for a few seconds.
+ * With N fakes the N most-voted are exposed. A tie on the cut that holds more players than there are places:
+ * must-guess — all of them are exposed (one fake: in the tied top = caught); escape — none of them (one fake: any tie
+ * at the top frees it); revote — if a fake is among them and somebody stands outside the tie, those outside vote
+ * again among the tied for the places left. A second ballot that does not fill exactly those places (a second tie,
+ * or no ballots) falls back to must-guess: every one of the tied is exposed.
+ */
 function resolveVote(s, ctx) {
   const r = s.round;
   const v = r.vote;
-  const F = r.fake;
+  const fakes = fakesOf(r);
   const votes = {};
   for (const pid of v.voters) votes[pid] = pid in v.votes ? v.votes[pid] : null;
   const t = tally(votes);
@@ -775,26 +907,26 @@ function resolveVote(s, ctx) {
 
   if (v.round === 1) {
     r.tally1 = rec;
-    let caught = false;
-    let revote = false;
-    if (!t.top.length) caught = false;                      // nobody pointed at anybody
-    else if (t.top.length === 1) caught = t.top[0] === F;
-    else if (!t.top.includes(F)) caught = false;            // the fake was not among the most-pointed
-    else if (s.cfg.tieRule === 'escape') caught = false;    // v1 booklet: any tie at the top = not caught
-    else if (s.cfg.tieRule === 'revote') {
-      if (here(s, r.artists).some((a) => !t.top.includes(a))) revote = true;
-      else caught = true;                                   // everybody is tied: nobody left to re-vote
-    } else caught = true;                                   // must-guess (current print): in the top = caught
-    r.caught = revote ? null : caught;
-    r.revotePending = revote;
-    r.next = revote ? 'revote' : caught ? 'guess' : 'score';
+    const c = cutVotes(t.counts, fakes.length, r.artists);
+    r.cut = c;
+    const all = [...c.sure, ...c.edge];
+    if (!c.over) settleVote(r, all);                              // no tie on the cut (or nobody voted at all)
+    else if (s.cfg.tieRule === 'escape') settleVote(r, c.sure);   // v1 booklet: a tie at the cut = not caught
+    else if (s.cfg.tieRule === 'revote' && c.edge.some((p) => fakes.includes(p))
+      && here(s, r.artists).some((a) => !c.edge.includes(a))) {
+      r.caught = null;                                        // undecided until the second ballot
+      r.exposed = null;
+      r.out = null;
+      r.revotePending = true;
+      r.next = 'revote';
+    } else settleVote(r, all);                                    // must-guess (current print), or nobody left to re-vote
   } else {
     r.tally2 = rec;
-    // a unique winner decides; a second tie (or no ballots) falls back to must-guess — the fake WAS in the first top
-    const caught = t.top.length === 1 ? t.top[0] === F : true;
-    r.caught = caught;
-    r.revotePending = false;
-    r.next = caught ? 'guess' : 'score';
+    const c = cutOf(r);
+    const places = Math.max(1, fakes.length - c.sure.length);
+    const c2 = cutVotes(t.counts, places, v.candidates);
+    const won = c2.sure.length + c2.edge.length === places ? [...c2.sure, ...c2.edge] : v.candidates;
+    settleVote(r, [...c.sure, ...won]);
   }
   s.phase = 'tally';
   s.deadline = ctx.now + TALLY_MS;
@@ -809,96 +941,147 @@ function afterTally(s, ctx) {
   else finishRound(s, ctx);
 }
 
-/** Who rules on the guess: the human QM; otherwise the host seat (if it is a real artist), else the next artist after the fake. */
+/**
+ * Who rules on the guesses: the human QM; otherwise the host seat (if it is not an exposed fake), else the next
+ * artist after the (first) exposed fake. Only EXPOSED fakes are passed over: skipping a hidden one would name it
+ * (「點解唔係房主判？」). A hidden fake can therefore end up judging a teammate's guess (several fakes only):
+ * a known, accepted bias, because avoiding it would name the fake.
+ */
 function pickJudge(s) {
   const r = s.round;
+  const ex = exposedOf(r);
   if (r.qm && !isAbsent(s, r.qm)) return r.qm;
-  if (s.host && r.artists.includes(s.host) && s.host !== r.fake && !isAbsent(s, s.host)) return s.host;
-  return nextSeat(r.artists, r.fake, (p) => p !== r.fake && !isAbsent(s, p));
+  if (s.host && r.artists.includes(s.host) && !ex.includes(s.host) && !isAbsent(s, s.host)) return s.host;
+  return nextSeat(r.artists, ex[0] ?? r.artists[0], (p) => !ex.includes(p) && !isAbsent(s, p));
 }
 
+/** Every exposed fake guesses once, all at the same time (spoken: on a 3-2-1; typed: each on a phone). */
 function startGuess(s, ctx) {
   const r = s.round;
   r.judge = pickJudge(s);
-  r.guess = { text: '', mode: s.cfg.guess, correct: null, by: null };
+  r.guesses = exposedOf(r).map((pid) => ({ pid, text: '', sent: false, correct: null, by: null }));
   s.phase = 'guess';
   clearTimer(s);
-  if (isAbsent(s, r.fake)) noAnswer(s, ctx);               // caught, then left: no answer (D4)
+  for (const g of r.guesses) if (isAbsent(s, g.pid)) noAnswer(g);   // exposed, then left: no answer (D4)
+  checkGuesses(s, ctx);
 }
 
-/** The caught fake is not at the table to answer: a wrong guess, said as such. */
-function noAnswer(s, ctx) {
-  const g = s.round.guess;
+/** An exposed fake that is not at the table to answer: a wrong guess, said as such. */
+function noAnswer(g) {
   g.text = '';
+  g.sent = true;
   g.correct = false;
   g.by = 'away';
+}
+
+/**
+ * Typed: nothing is shown while somebody is still typing; once every guess is in, the ones that did not match the
+ * word go to the judge (`judge`). Spoken: the judge rules each one in `guess`. Every guess settled → the result.
+ */
+function checkGuesses(s, ctx) {
+  const r = s.round;
+  const gs = guessesOf(r);
+  if (s.cfg.guess === 'typed' && gs.some((g) => !g.sent)) return;
+  if (gs.some((g) => g.correct === null)) {
+    if (s.cfg.guess === 'typed') s.phase = 'judge';        // not the same words: the judge decides (synonyms, dialect)
+    return;
+  }
   finishRound(s, ctx);
 }
 
-/** The fake typed (or skipped) its one guess. */
-function submitGuess(s, ctx, textRaw) {
+/** An exposed fake typed (or skipped) its one guess. */
+function submitGuess(s, ctx, g, textRaw) {
   const r = s.round;
   const text = tidy(textRaw).slice(0, 40);
-  r.guess.text = text;
-  if (!text) { r.guess.correct = false; r.guess.by = 'none'; finishRound(s, ctx); return; }
-  if (matchesWord(text, r.word, r.alt)) { r.guess.correct = true; r.guess.by = 'match'; finishRound(s, ctx); return; }
-  s.phase = 'judge';                                        // not the same words: the judge decides (synonyms, dialect)
+  g.text = text;
+  g.sent = true;
+  if (!text) { g.correct = false; g.by = 'none'; } else if (matchesWord(text, r.word, r.alt)) { g.correct = true; g.by = 'match'; }
+  checkGuesses(s, ctx);
 }
 
-function giveVerdict(s, ctx, correct, by) {
-  const g = s.round.guess;
+function giveVerdict(s, ctx, g, correct, by) {
   g.correct = !!correct;
   g.by = by;
-  finishRound(s, ctx);
+  g.sent = true;
+  checkGuesses(s, ctx);
 }
 
-/** Settle the round: points (points-v1) or just who won (none-v2), stats, the reveal object, game-end check. */
+/** The judge's verdict action for the first guess still open (`fake` named only when several fakes guess). */
+function verdictFor(r, correct) {
+  const g = pendingGuess(r);
+  if (!g) return null;
+  return guessesOf(r).length > 1 ? { type: 'verdict', correct, fake: g.pid } : { type: 'verdict', correct };
+}
+
+/** Every verdict the judge can give now (one fake: right / wrong; several: right / wrong for each open guess). */
+function verdicts(r) {
+  const gs = guessesOf(r);
+  if (gs.length <= 1) return [{ type: 'verdict', correct: true }, { type: 'verdict', correct: false }];
+  return gs.filter((g) => g.correct === null).flatMap((g) => [true, false].map((correct) => ({ type: 'verdict', correct, fake: g.pid })));
+}
+
+/**
+ * Settle the round: points (points-v1) or just who won (none-v2), stats, the reveal object, game-end check.
+ * A fake FAILED when it was exposed and did not guess right; every other fake (hidden, or right) did fine.
+ * One fake: fine → fake +2 (+ QM +2); failed → every real artist +1. Several: each fine fake +1 and the QM +1 for
+ * it; each failed fake gives every real artist +1. The artists win the round only if every fake failed.
+ */
 function finishRound(s, ctx) {
   const r = s.round;
-  const caught = r.caught === true;
-  const right = caught && r.guess?.correct === true;
-  const outcome = !caught ? 'escaped' : right ? 'guess-right' : 'guess-wrong';
-  const fakeSide = outcome !== 'guess-wrong';
+  const fakes = fakesOf(r);
+  const exposed = exposedOf(r);
+  const gs = guessesOf(r);
+  const right = (f) => gs.some((g) => g.pid === f && g.correct === true);
+  const failed = fakes.filter((f) => exposed.includes(f) && !right(f));
+  const fine = fakes.filter((f) => !failed.includes(f));
+  const caught = exposed.length > 0;
+  const outcome = !caught ? 'escaped' : !failed.length ? 'guess-right' : !fine.length ? 'guess-wrong' : 'split';
+  const fakeSide = fine.length > 0;
   const scoring = s.cfg.scoring === 'none' ? 'none' : 'points';
+  const real = r.artists.filter((a) => !fakes.includes(a));
 
-  // who won this round: the fake (+ the human QM), or every real artist — whatever they voted
-  const winners = fakeSide ? [r.fake, ...(r.qm ? [r.qm] : [])] : r.artists.filter((a) => a !== r.fake);
+  // who won this round: the fakes (+ the human QM) as a team, or every real artist — whatever they voted
+  const winners = fakeSide ? [...fakes, ...(r.qm ? [r.qm] : [])] : real;
   s.wins ??= Object.fromEntries(s.order.map((id) => [id, 0]));
   for (const w of winners) s.wins[w] += 1;
 
   const deltas = [];
   if (scoring === 'points') {
-    if (fakeSide) {
-      deltas.push({ pid: r.fake, delta: FAKE_PTS, role: 'fake' });
-      if (r.qm) deltas.push({ pid: r.qm, delta: FAKE_PTS, role: 'qm' });
-    } else {
-      for (const a of winners) deltas.push({ pid: a, delta: ARTIST_PTS, role: 'artist' });
-    }
+    const pts = fakePts(fakes.length);
+    for (const f of fine) deltas.push({ pid: f, delta: pts, role: 'fake' });
+    if (r.qm && fine.length) deltas.push({ pid: r.qm, delta: pts * fine.length, role: 'qm' });
+    if (failed.length) for (const a of real) deltas.push({ pid: a, delta: ARTIST_PTS * failed.length, role: 'artist' });
   }
   for (const d of deltas) s.scores[d.pid] += d.delta;
 
   const st = s.stats;
-  st[r.fake].fake += 1;
-  if (fakeSide) st[r.fake].fakeWins += 1;
-  if (caught) st[r.fake].caught += 1;
+  for (const f of fakes) {
+    st[f].fake += 1;
+    if (fine.includes(f)) st[f].fakeWins += 1;
+    if (exposed.includes(f)) st[f].caught += 1;
+  }
   if (r.qm) st[r.qm].qm += 1;
-  for (const [voter, target] of Object.entries(r.tally1.votes)) if (target === r.fake) st[voter].spotted += 1;
+  for (const [voter, target] of Object.entries(r.tally1.votes)) if (fakes.includes(target)) st[voter].spotted += 1;
 
+  const pubTally = (t) => (t ? { counts: { ...t.counts }, top: t.top.slice(), votes: { ...t.votes }, abstained: t.abstained.slice() } : null);
+  const guessOut = (g) => ({ text: g.text, mode: s.cfg.guess, correct: g.correct === true, by: g.by });
   const rv = {
-    n: r.n, qm: r.qm, fake: r.fake, word: r.word, theme: r.theme, outcome, fakeSide, caught,
+    n: r.n, qm: r.qm, fake: fakes[0] ?? null, fakes: fakes.slice(), exposed: exposed.slice(), out: (r.out ?? []).slice(),
+    // the tie on the first ballot's cut, if there was one (escape: these were let off; revote: they were voted on again)
+    tied: r.cut?.over ? r.cut.edge.slice() : [],
+    word: r.word, theme: r.theme, outcome, fakeSide, caught,
     tieRule: s.cfg.tieRule, judge: r.judge, scoring, winners: winners.slice(),
-    round1: { counts: { ...r.tally1.counts }, top: r.tally1.top.slice(), votes: { ...r.tally1.votes }, abstained: r.tally1.abstained.slice() },
-    round2: r.tally2
-      ? { counts: { ...r.tally2.counts }, top: r.tally2.top.slice(), votes: { ...r.tally2.votes }, abstained: r.tally2.abstained.slice() }
-      : null,
-    guess: caught && r.guess ? { text: r.guess.text, mode: r.guess.mode, correct: r.guess.correct === true, by: r.guess.by } : null,
+    round1: pubTally(r.tally1),
+    round2: pubTally(r.tally2),
+    guess: caught && gs.length ? guessOut(gs[0]) : null,                 // the (first) guess, as one fake always had it
+    guesses: caught ? gs.map((g) => ({ pid: g.pid, ...guessOut(g) })) : [],
     deltas: deltas.map((d) => ({ ...d })),
     turns: r.strokes.map((x) => ({ pid: x.pid, lap: x.lap, kind: x.kind })),
     lines: [],
   };
   rv.lines = S.revealLines(rv, namer(s));
   r.rv = rv;
-  s.lastFake = r.fake;
+  s.lastFakes = fakes.slice();
   const { lines, turns, ...compact } = rv;
   s.history.push(compact);
 
@@ -939,8 +1122,9 @@ function voidRound(s, ctx, why = 'host', who = null) {
   const r = s.round;
   if (!r || s.phase === 'result' || s.phase === 'over') return s;
   const dealt = !!r.word;
+  const fakes = dealt ? fakesOf(r).slice() : [];
   s.history.push({
-    n: r.n, voided: true, qm: r.qm, word: dealt ? r.word : null, theme: dealt ? r.theme : null, fake: dealt ? r.fake : null,
+    n: r.n, voided: true, qm: r.qm, word: dealt ? r.word : null, theme: dealt ? r.theme : null, fake: fakes[0] ?? null, fakes,
     phase: s.phase, why, absent: who,
   });
   startRound(s, ctx, true);
@@ -959,10 +1143,11 @@ function markAbsent(s, pid, ctx) {
   s.absent = { ...(s.absent ?? {}), [pid]: true };
   const r = s.round;
   const live = LIVE.has(s.phase);
-  // Decided already: the fake was caught (it only owes its guess), or it escaped and the tally is on screen.
-  const decided = r.caught === true || (s.phase === 'tally' && r.next === 'score');
+  // Decided already: the vote is settled — an exposed fake only owes its guess, a hidden one has escaped (one fake:
+  // it was caught, or it escaped and the tally is on screen).
+  const decided = settled(r);
   // the question master, or a fake, before the round is decided: the round cannot go on — deal it again
-  if (live && !decided && (pid === r.qm || pid === r.fake)) return voidRound(s, ctx, 'absent', pid);
+  if (live && !decided && (pid === r.qm || fakesOf(r).includes(pid))) return voidRound(s, ctx, 'absent', pid);
   switch (s.phase) {
     case 'deal':
       if (here(s, r.artists).every((p) => r.acks[p])) startDraw(s, ctx);
@@ -976,10 +1161,14 @@ function markAbsent(s, pid, ctx) {
       if (allVoted(v)) resolveVote(s, ctx);
       break;
     }
-    case 'guess': case 'judge':
-      if (pid === r.fake) noAnswer(s, ctx);
-      else if (pid === r.judge) r.judge = pickJudge(s);
+    case 'guess': case 'judge': {
+      // an exposed fake whose guess is still open gives no answer; a judge who leaves is replaced
+      const g = guessesOf(r).find((x) => x.pid === pid && x.correct === null);
+      if (g) noAnswer(g);
+      if (pid === r.judge) r.judge = pickJudge(s);
+      if (g) checkGuesses(s, ctx);
       break;
+    }
     case 'result': {
       const who = readers(s);
       if (who.every((p) => r.seen?.[p])) nextRound(s, ctx);
@@ -1015,7 +1204,8 @@ function rawCue(s) {
     case 'qm-input':
       return { id: `r${r.key ?? r.n}:qm`, text: S.cueQm(r.n, nm(r.qm), !!r.redo), minMs: 2500 };
     case 'deal':
-      return { id: `r${r.key ?? r.n}:deal`, minMs: 4000, text: S.cueDeal({ n: r.n, theme: r.theme, qm: r.qm ? nm(r.qm) : '', redo: !!r.redo && !r.qm }) };
+      return { id: `r${r.key ?? r.n}:deal`, minMs: 4000,
+        text: S.cueDeal({ n: r.n, theme: r.theme, qm: r.qm ? nm(r.qm) : '', redo: !!r.redo && !r.qm, fakes: fakeCount(r) }) };
     case 'first':
       return { id: `r${r.key ?? r.n}:first`, text: S.cueFirst(nm(r.qm)), minMs: 2000 };
     case 'draw': {
@@ -1038,23 +1228,27 @@ function rawCue(s) {
       const second = s.phase === 'revote';
       if (v?.mode === 'point') {
         return v.countAt == null
-          ? { id: `${id}:point`, text: S.cuePoint({ second }), minMs: 2500 }
+          ? { id: `${id}:point`, text: S.cuePoint({ second, fakes: r.nFakes ?? 1 }), minMs: 2500 }
           : { id: `${id}:go:${v.counts ?? 1}`, text: S.cuePointGo(), minMs: 2500 };
       }
       if (v?.look) return { id: `${id}:look`, text: S.cueLook(), minMs: 3000 };
-      if (s.cfg.passPhone) return { id, text: second ? S.cueRevote({ pass: true }) : S.cueVote({ pass: true }), minMs: 2500 };
-      return second ? { id, text: S.cueRevote(), minMs: 2500 } : { id, text: S.cueVote(), minMs: 3000 };
+      if (s.cfg.passPhone) return { id, text: second ? S.cueRevote({ pass: true, fakes: r.nFakes ?? 1 }) : S.cueVote({ pass: true }), minMs: 2500 };
+      return second ? { id, text: S.cueRevote({ fakes: r.nFakes ?? 1 }), minMs: 2500 } : { id, text: S.cueVote(), minMs: 3000 };
     }
     case 'tally': {
       const t = lastTally(r);
+      const ex = exposedOf(r);
       return { id: `r${r.key ?? r.n}:tally:${t.round}`, minMs: 2500,
-        text: S.cueTally({ top: t.top, caught: r.caught === true, fake: r.fake, revote: r.revotePending }, nm) };
+        text: S.cueTally({ top: t.top, caught: r.caught === true, fake: ex[0] ?? null, revote: r.revotePending,
+          fakes: fakeCount(r), exposed: ex, out: r.out ?? [], tied: cutOf(r).over ? cutOf(r).edge : [] }, nm) };
     }
-    case 'guess':
+    case 'guess': {
+      const ex = guessesOf(r).map((g) => g.pid);
       return { id: `r${r.key ?? r.n}:guess`, minMs: 3000,
-        text: S.cueGuess({ fake: r.fake, mode: s.cfg.guess, judge: s.cfg.passPhone ? r.judge : null }, nm) };
+        text: S.cueGuess({ fake: ex[0], fakes: ex, mode: s.cfg.guess, judge: s.cfg.passPhone ? r.judge : null }, nm) };
+    }
     case 'judge':
-      return { id: `r${r.key ?? r.n}:judge`, text: S.cueJudge(nm(r.judge)), minMs: 2000 };
+      return { id: `r${r.key ?? r.n}:judge`, text: S.cueJudge(nm(r.judge), guessesOf(r).filter((g) => g.correct === null).length > 1), minMs: 2000 };
     case 'result':
       return { id: `r${r.key ?? r.n}:result`, text: S.cueResult(r.rv, nm), minMs: 4000 };
     default:
@@ -1082,9 +1276,20 @@ function skipStep(s, ctx) {
       break;
     case 'tally': afterTally(s, ctx); break;
     case 'guess':
-      if (s.cfg.guess === 'typed') submitGuess(s, ctx, ''); else giveVerdict(s, ctx, false, 'auto');
+      // typed: whoever has not answered gives no answer (wrong), then any typed guess that did not match is judged;
+      // spoken: every guess not ruled on counts as wrong
+      if (s.cfg.guess === 'typed') {
+        for (const g of guessesOf(r)) if (!g.sent) { g.text = ''; g.sent = true; g.correct = false; g.by = 'none'; }
+        checkGuesses(s, ctx);
+      } else {
+        for (const g of guessesOf(r)) if (g.correct === null) { g.correct = false; g.by = 'auto'; g.sent = true; }
+        checkGuesses(s, ctx);
+      }
       break;
-    case 'judge': giveVerdict(s, ctx, false, 'auto'); break;
+    case 'judge':
+      for (const g of guessesOf(r)) if (g.correct === null) { g.correct = false; g.by = 'auto'; }
+      checkGuesses(s, ctx);
+      break;
     case 'result': nextRound(s, ctx); break;          // the host forces it while somebody is still reading (D3)
     default: break;
   }
@@ -1113,6 +1318,7 @@ function act(state, msg, ctx) {
   const pid = msg?.pid;
   const a = msg?.action;
   if (!a || typeof a !== 'object' || typeof a.type !== 'string' || s.phase === 'over') return s;
+  upgrade(s);
   if (pid === HOST) return hostAct(s, a, ctx);
   if (typeof pid !== 'string' || !s.order.includes(pid) || isAbsent(s, pid)) return s;   // absent: until marked back
 
@@ -1196,13 +1402,23 @@ function act(state, msg, ctx) {
       resolveVote(s, ctx);
       return s;
     }
-    case 'guess':
-      if (s.phase === 'guess' && s.cfg.guess === 'typed' && pid === r.fake && typeof a.text === 'string') submitGuess(s, ctx, a.text);
+    case 'guess': {
+      // an exposed fake types its one guess (several fakes: each on its own phone, at the same time)
+      const g = s.phase === 'guess' && s.cfg.guess === 'typed' && typeof a.text === 'string'
+        ? guessesOf(r).find((x) => x.pid === pid && !x.sent) : null;
+      if (g) submitGuess(s, ctx, g, a.text);
       return s;
-    case 'verdict':
-      if (typeof a.correct === 'boolean' && pid === r.judge
-        && ((s.phase === 'guess' && s.cfg.guess === 'spoken') || s.phase === 'judge')) giveVerdict(s, ctx, a.correct, 'judge');
+    }
+    case 'verdict': {
+      // the judge rules on one guess: `fake` names whose (several fakes); without it, the first one still open
+      if (typeof a.correct !== 'boolean' || pid !== r.judge
+        || !((s.phase === 'guess' && s.cfg.guess === 'spoken') || s.phase === 'judge')) return s;
+      const g = typeof a.fake === 'string'
+        ? guessesOf(r).find((x) => x.pid === a.fake && x.correct === null)
+        : pendingGuess(r);
+      if (g) giveVerdict(s, ctx, g, a.correct, 'judge');
       return s;
+    }
     case 'next': {
       // 睇完 (D3). `seats`: the other seats of a passed-round phone, which reads the result once for all of them. A
       // whole-table tap (`table: true`, DESIGN §7.1) counts every listed reader, whichever seat carried it
@@ -1221,8 +1437,8 @@ function act(state, msg, ctx) {
 
 /**
  * `hostPid` = the seat on the host phone (it judges the fake's guess when the app is the question master).
- * `carry`   = the last game's result().carry: { lastFake, nextQm } — the QM rotation carries on where the last
- *             game of 假畫家 stopped, and antiStreak also covers the first round. Junk is ignored.
+ * `carry`   = the last game's result().carry: { lastFake, lastFakes?, nextQm } — the QM rotation carries on where
+ *             the last game of 假畫家 stopped, and antiStreak also covers the first round. Junk is ignored.
  */
 function setup({ players, config: cfg, rng, now, bag, hostPid, carry }) {
   const order = seatOrder(players);
@@ -1230,6 +1446,9 @@ function setup({ players, config: cfg, rng, now, bag, hostPid, carry }) {
   const c = norm(cfg, n);
   const seatIn = (x) => (typeof x === 'string' && order.includes(x) ? x : null);
   const nextQm = isObj(carry) ? seatIn(carry.nextQm) : null;
+  const lastFakes = !isObj(carry) ? []
+    : Array.isArray(carry.lastFakes) && carry.lastFakes.some(seatIn) ? [...new Set(carry.lastFakes.filter(seatIn))]
+      : seatIn(carry.lastFake) ? [carry.lastFake] : [];
   const s = {
     game: 'fake-artist', cfg: c,
     players: players.map((p) => ({ id: p.id, name: p.name, seat: p.seat, color: p.color })),
@@ -1243,7 +1462,7 @@ function setup({ players, config: cfg, rng, now, bag, hostPid, carry }) {
     scores: Object.fromEntries(order.map((id) => [id, 0])),
     wins: Object.fromEntries(order.map((id) => [id, 0])),
     stats: Object.fromEntries(order.map((id) => [id, { fake: 0, fakeWins: 0, caught: 0, qm: 0, spotted: 0 }])),
-    lastFake: isObj(carry) ? seatIn(carry.lastFake) : null, history: [], cueAck: '', round: null,
+    lastFakes, history: [], cueAck: '', round: null,   // lastFakes: the last scored round's fakes (antiStreak)
     absent: {},              // pid → true: the host marked the seat absent (public, D4)
   };
   startRound(s, { rng, now, bag });
@@ -1254,6 +1473,7 @@ function advance(state, ctx) {
   const s = state;
   if (s.deadline == null) return s;
   if (typeof ctx?.now === 'number' && ctx.now < s.deadline) return s;
+  upgrade(s);
   if (s.phase === 'draw') advanceTurn(s, ctx, s.cfg.draw === 'paper' ? 'paper' : 'forfeit');   // a timed-out stroke is given up
   else if (s.phase === 'tally') afterTally(s, ctx);
   return s;
@@ -1271,10 +1491,14 @@ function view(state, pid) {
   const seat = typeof pid === 'string' && s.order.includes(pid) ? pid : null;
   const isQm = seat !== null && seat === r.qm;
   const isArtist = seat !== null && r.artists.includes(seat);
-  const isFake = isArtist && seat === r.fake;
+  const fakes = fakesOf(r);
+  const nFakes = fakeCount(r);
+  const isFake = isArtist && fakes.includes(seat);
   const themeKnown = s.phase !== 'qm-input';
   const done = s.phase === 'result' || s.phase === 'over';
-  const fakeShown = done || r.caught === true;            // public once caught (or once the round is over)
+  // public once exposed (or once the round is over); a fake nobody exposed stays hidden until the result
+  const shown = done ? fakes : exposedOf(r);
+  const fakeShown = isFake && shown.includes(seat);
   const drawer = s.phase === 'draw' ? drawerOf(r) : null;
 
   const v = {
@@ -1287,7 +1511,8 @@ function view(state, pid) {
     qm: r.qm,
     artists: r.artists.slice(),
     // the 💡 sheet's 「呢局有咩角色」 (DESIGN §7.1 re-run #5): how many of each is public, who is not
-    rolesInPlay: [
+    // (several fakes: this table's rules for each card, S.rolesFor — the rules sheet's own texts are the one-fake game)
+    rolesInPlay: nFakes > 1 ? S.rolesFor(nFakes, { qm: !!r.qm, scoring: cfg.scoring, artists: r.artists.length }) : [
       { id: 'artist', count: Math.max(0, r.artists.length - 1) },
       { id: 'fake', count: 1 },
       ...(r.qm ? [{ id: 'question-master', count: 1 }] : []),
@@ -1298,7 +1523,9 @@ function view(state, pid) {
     wins: { ...winsOf(s) },
     absent: s.order.filter((p) => isAbsent(s, p)),     // public (D4): shown as 💤, never waited on
     theme: themeKnown ? r.theme : null,
-    fake: fakeShown ? r.fake : null,
+    fake: shown[0] ?? null,                            // one fake: the fake once caught; several: the first one public
+    fakes: shown.slice(),                              // every fake that is public right now (seat order)
+    fakeCount: nFakes,                                 // how many fakes this round has (public from the deal)
     myRole: isQm ? 'question-master' : isArtist && themeKnown ? (isFake ? 'fake' : 'artist') : null,
     mine: null,
     draft: null,
@@ -1307,8 +1534,12 @@ function view(state, pid) {
   if (s.deadline != null) { v.deadline = s.deadline; v.timerLabel = s.timerLabel; }
 
   // the card: the same shape for the fake and the real artists (the fake's word is null)
-  if (themeKnown && isQm) v.mine = { role: 'question-master', theme: r.theme, word: r.word, fake: r.fake };
-  else if (themeKnown && isArtist) v.mine = { role: isFake ? 'fake' : 'artist', theme: r.theme, word: isFake ? null : r.word };
+  // (a fake never learns who the other fakes are: its card is the ✕, like with one fake)
+  if (themeKnown && isQm) {
+    v.mine = { role: 'question-master', theme: r.theme, word: r.word, fake: fakes[0] ?? null, ...(fakes.length > 1 ? { fakes: fakes.slice() } : {}) };
+  } else if (themeKnown && isArtist) v.mine = { role: isFake ? 'fake' : 'artist', theme: r.theme, word: isFake ? null : r.word };
+  // several fakes: the 💡 sheet's own card says this table's rule (how many fakes, how points move)
+  if (nFakes > 1 && v.myRole) v.hintRoleText = S.roleText(v.myRole, nFakes, { scoring: cfg.scoring });
   if (s.phase === 'qm-input' && isQm && r.draft) v.draft = { seq: r.draft.seq, theme: r.draft.theme, word: r.draft.word };
 
   if (s.phase === 'deal') {
@@ -1350,21 +1581,41 @@ function view(state, pid) {
   if (r.tally1 && ['tally', 'guess', 'judge', 'result', 'over'].includes(s.phase)) {
     const pub = (t) => (t ? { counts: { ...t.counts }, top: t.top.slice(), votes: { ...t.votes }, abstained: t.abstained.slice() } : null);
     v.tally = { round1: pub(r.tally1), round2: pub(r.tally2), caught: r.caught, revote: r.revotePending, tieRule: cfg.tieRule };
+    // several fakes: who counted as exposed (the N most voted, ties included) and whether the cut was tied
+    // (`tied`: the tie on the cut — the second ballot's candidates when there is one)
+    if (nFakes > 1) {
+      Object.assign(v.tally, { fakes: nFakes, out: r.out ? r.out.slice() : null, tie: !!r.cut?.over, tied: r.cut?.over ? r.cut.edge.slice() : [] });
+    }
   }
 
   let canGuess = false;
   let canJudge = false;
-  if ((s.phase === 'guess' || s.phase === 'judge') && r.guess) {
+  let sentGuess = false;
+  const gs = guessesOf(r);
+  if ((s.phase === 'guess' || s.phase === 'judge') && gs.length) {
     const typed = cfg.guess === 'typed';
-    canGuess = s.phase === 'guess' && typed && seat === r.fake;
-    canJudge = seat === r.judge && (s.phase === 'judge' || !typed);
+    // typed: every guess stays hidden until the last exposed fake has sent theirs (nobody copies anybody)
+    const open = !(typed && s.phase === 'guess');
+    const mineG = gs.find((g) => g.pid === seat);
+    canGuess = s.phase === 'guess' && typed && !!mineG && !mineG.sent;
+    sentGuess = s.phase === 'guess' && typed && !!mineG?.sent;
+    canJudge = seat === r.judge && (s.phase === 'judge' || !typed) && gs.some((g) => g.correct === null);
     v.guess = {
       mode: cfg.guess, judge: r.judge, stage: s.phase === 'guess' && typed ? 'fake' : 'judge',
-      text: r.guess.text || null, canGuess, canJudge,
+      text: open ? gs[0].text || null : null, canGuess, canJudge,
       // one phone, spoken (re-run N1): the fake speaks with the phone, then hands it to the judge
       handOver: !typed && !!cfg.passPhone,
+      fakes: gs.map((g) => g.pid),                       // who guesses (the exposed fakes: public)
+      // one entry per exposed fake: sent or not is public; what it says (and the verdict) once open
+      list: gs.map((g) => ({
+        pid: g.pid, sent: !!g.sent,
+        text: open || g.pid === seat ? g.text || null : null,
+        correct: open ? g.correct : null,
+        by: open ? g.by : null,
+      })),
     };
-    if (seat === r.judge) v.guess.word = r.word;          // the judge never is the fake, so the fake never gets the word here
+    // the judge is never an exposed fake; a hidden fake who judges has escaped already and learns the word with the table
+    if (seat === r.judge) v.guess.word = r.word;
   }
 
   if (done && r.rv) v.reveal = JSON.parse(JSON.stringify(r.rv));
@@ -1384,11 +1635,13 @@ function view(state, pid) {
     canVote: !!v.vote?.canVote,
     point: v.vote?.mode === 'point',
     look: !!v.vote?.look,
-    canGuess, canJudge,
-    isFake: isFake && fakeShown,
+    canGuess, canJudge, sentGuess,
+    isFake: fakeShown,
     handOver: !!v.guess?.handOver,
-    fakeName: v.guess ? nameOf(s, r.fake) : '',
+    fakeName: v.guess ? v.guess.fakes.map((p) => nameOf(s, p)).join('、') : '',
     judgeName: v.guess ? nameOf(s, r.judge) : '',
+    fakes: nFakes,                                       // how many fakes the round has (public)
+    many: (v.guess?.fakes.length ?? 0) > 1,              // more than one exposed fake guesses
     last: !!s.ending,
   });
   return v;
@@ -1423,9 +1676,14 @@ function focus(state) {
     // spoken guess: on one phone (re-run N1) the card names the caught fake, who speaks with the picture in front of
     // them and then hands the phone to the judge by name (the UI's 「講完 · 交俾 X 判斷」); with phones of their own
     // the judge's phone is the one that matters
-    case 'guess':
-      if (s.cfg.guess === 'typed') return { pids: [r.fake], label: '打字估題目' };
-      return { pids: [s.cfg.passPhone ? r.fake : r.judge], open: true, label: '開口估題目' };
+    // several exposed fakes: typed — each one still typing, in seat order; spoken — they all speak at once, so the
+    // card stays on the first of them (a stable pid list: the phone is not re-gated after each verdict)
+    case 'guess': {
+      const gs = guessesOf(r);
+      if (s.cfg.guess === 'typed') return { pids: gs.filter((g) => !g.sent).map((g) => g.pid), label: '打字估題目' };
+      const speaker = gs.find((g) => !isAbsent(s, g.pid))?.pid ?? gs[0]?.pid ?? r.judge;
+      return { pids: [s.cfg.passPhone ? speaker : r.judge], open: true, label: '開口估題目' };
+    }
     case 'judge': return { pids: [r.judge], step: 'judge', label: '判斷估啱唔啱' };
     default: return null;
   }
@@ -1468,11 +1726,11 @@ function legalActions(state, pid) {
     }
     case 'guess':
       if (s.cfg.guess === 'typed') {
-        if (pid === r.fake) out.push({ type: 'guess', text: r.word }, { type: 'guess', text: '（亂估）' });
-      } else if (pid === r.judge) out.push({ type: 'verdict', correct: true }, { type: 'verdict', correct: false });
+        if (guessesOf(r).some((g) => g.pid === pid && !g.sent)) out.push({ type: 'guess', text: r.word }, { type: 'guess', text: '（亂估）' });
+      } else if (pid === r.judge) out.push(...verdicts(r));
       break;
     case 'judge':
-      if (pid === r.judge) out.push({ type: 'verdict', correct: true }, { type: 'verdict', correct: false });
+      if (pid === r.judge) out.push(...verdicts(r));
       break;
     case 'result':
       if ((isArtist || isQm) && !r.seen?.[pid]) out.push({ type: 'next' });
@@ -1498,9 +1756,9 @@ function autoAct(state, pid) {
       if (r.vote.mode === 'point' || r.vote.look) return null;      // the table's own step: nobody to stand in for
       return r.vote.voters.includes(pid) && !(pid in r.vote.votes) ? { type: 'vote', target: null } : null;
     case 'guess':
-      if (s.cfg.guess === 'typed') return pid === r.fake ? { type: 'guess', text: '' } : null;
-      return pid === r.judge ? { type: 'verdict', correct: false } : null;
-    case 'judge': return pid === r.judge ? { type: 'verdict', correct: false } : null;
+      if (s.cfg.guess === 'typed') return guessesOf(r).some((g) => g.pid === pid && !g.sent) ? { type: 'guess', text: '' } : null;
+      return pid === r.judge ? verdictFor(r, false) : null;
+    case 'judge': return pid === r.judge ? verdictFor(r, false) : null;
     case 'result': return (r.artists.includes(pid) || pid === r.qm) && !r.seen?.[pid] ? { type: 'next' } : null;
     default: return null;
   }
@@ -1543,6 +1801,7 @@ function result(state) {
   const top = Math.max(...s.order.map((id) => tally[id]));
   const winners = s.order.filter((id) => tally[id] === top);
   const lines = [];
+  const lastFakes = Array.isArray(s.lastFakes) ? s.lastFakes : typeof s.lastFake === 'string' ? [s.lastFake] : [];
 
   for (const h of s.history) lines.push(...S.roundBlock(h, nm, s.totalRounds));
 
@@ -1561,7 +1820,12 @@ function result(state) {
     lines,
     points: scoring === 'none' ? {} : { ...s.scores },
     // for the next game of 假畫家 (the room hands it to setup; host only, never shown): rotation + anti-streak
-    carry: { lastFake: s.lastFake, nextQm: s.cfg.qm === 'player' && s.qmPtr >= 0 ? s.order[s.qmPtr] : null },
+    // (several fakes: all of last round's fakes in `lastFakes`; `lastFake` keeps the first, as it always had one)
+    carry: {
+      lastFake: lastFakes[0] ?? null,
+      nextQm: s.cfg.qm === 'player' && s.qmPtr >= 0 ? s.order[s.qmPtr] : null,
+      ...(lastFakes.length > 1 ? { lastFakes: lastFakes.slice() } : {}),
+    },
   };
 }
 
