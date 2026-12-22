@@ -692,7 +692,7 @@ test('undercover: discussion ends when a majority of the alive seats opens the v
   assert.ok(manual.act('p5', { type: 'start-vote' }));
   assert.equal(phase(manual), 'discuss', 'one eager seat does not end the talk for everybody');
   unchanged(manual, 'p5', { type: 'start-vote' });
-  assert.deepEqual(manual.legal('p5'), [], 'a seat that asked has nothing more to do');
+  assert.deepEqual(manual.legal('p5').filter((a) => a.type !== 'swap'), [], 'a seat that asked has nothing more to do (換題 aside, round 1 only)');
   assert.ok(manual.act('p2', { type: 'start-vote' }));
   assert.deepEqual(view(manual, 'p3').discuss.want, ['p2', 'p5']);
   assert.ok(manual.act('p1', { type: 'start-vote' }));
@@ -1511,13 +1511,13 @@ test('undercover: every phase has a cue, ids are unique per step and never come 
 test('undercover: cues never say a word, or a role of someone still in the game', () => {
   for (let seed = 1; seed <= 20; seed++) {
     const sim = mk(7, { seed, cfg: { blanks: seed % 2 } });
-    const { civ, und } = sim.state.pair;
     sim.runRandom({
       onStep: (s) => {
         const st = s.state;
         if (st.phase === 'over' || (st.phase === 'elim' && st.elim.guess && !st.elim.guess.pending)) return;
         const text = s.cue().text;
-        assert.equal(text.includes(civ) || text.includes(und), false, text);
+        // the words in play now, and every pair a 換題 put away
+        for (const p of [st.pair, ...(st.swapped ?? [])]) assert.equal(text.includes(p.civ) || text.includes(p.und), false, text);
         if (st.phase !== 'elim') assert.doesNotMatch(text, /平民個|臥底個|白板個|佢係/);
       },
     });
@@ -1672,6 +1672,15 @@ function checkViews(sim) {
     }
   }
   assert.ok(typeof table.hint === 'string' && table.hint.length > 4, `table hint in ${s.phase}`);
+  // 換題: a pair swapped out stays secret until the end, in every view (it would tell a seat which side it was on)
+  if (!over) {
+    const now = [s.pair.civ, s.pair.und];
+    const old = (s.swapped ?? []).flatMap((p) => [p.civ, p.und]).filter((w) => !now.includes(w));
+    for (const pid of [null, ...sim.players.map((p) => p.id)]) {
+      const j = JSON.stringify(sim.view(pid));
+      for (const w of old) assert.ok(!j.includes(w), `a swapped-out word (${w}) shows in ${pid ?? 'the table'}'s view`);
+    }
+  }
   const hintByFacts = new Map();
   for (const p of sim.players) {
     const v = sim.view(p.id);
@@ -1715,7 +1724,7 @@ test('undercover: U1 — every phase has a one-line 「而家要做咩」 hint f
   const sim = mk(6, { seed: 55, cfg: { preset: 'blank' } });
   rig(sim, 'CCCCUB');
   const hint = (pid) => sim.view(pid).hint;
-  assert.equal(hint('p1'), '㩒住張卡睇你個詞，記住咗就㩒「記住喇」。');
+  assert.equal(hint('p1'), '㩒住張卡睇你個詞，記住咗就㩒「記住喇」。唔識個詞？卡下面可以換題。');
   assert.equal(hint('p6'), hint('p1'), 'the white card is told the same thing');
   assert.equal(hint(null), '大家逐個睇緊自己個詞。');
   sim.act('p1', { type: 'ready' });
@@ -1799,12 +1808,18 @@ function voteInvariants(sim) {
   if (s.voteKind === 'pk') assert.ok(s.candidates.length < s.alive.length, 'a PK with everybody tied');
 }
 
+/**
+ * The game without 換題 in legalActions: the rare-branch census below keeps the seeds that reach every branch (a swap
+ * changes nothing after the first vote, only which random numbers the fuzzer draws). Swaps are fuzzed in their own test.
+ */
+const noSwapGame = { ...game, engine: { ...E, legalActions: (s, pid) => E.legalActions(s, pid).filter((a) => a.type !== 'swap') } };
+
 test('undercover: random legal play ends for every head-count (9 counts x 140 seeds)', () => {
   const stats = { civilians: 0, infiltrators: 0, blank: 0, guess: 0, forced: 0, pk: 0, none: 0, nomajority: 0, wipe: 0, rounds: 0, games: 0 };
   for (const n of N_RANGE) {
     for (let seed = 1; seed <= 140; seed++) {
       const config = fuzzConfig(n, seed);
-      const sim = new Sim(game, { n, seed: n * 1000 + seed, config, banks });
+      const sim = new Sim(noSwapGame, { n, seed: n * 1000 + seed, config, banks });
       const { result } = sim.runRandom({ maxSteps: 40000, onStep: voteInvariants });
       stats.games++;
       stats.rounds += sim.state.round;
@@ -2065,7 +2080,7 @@ test('undercover ui: the word card is a 詞語卡 everywhere (lock, refusal, lab
     uClick(lockBtns()[0]);
     assert.ok(!cover().cls.has('locked'));
     uClick(uFind(root, (n) => n.tag === 'button' && n.textContent.includes('記住喇'))[0]);
-    assert.deepEqual(sent, [{ type: 'ready' }]);
+    assert.deepEqual(sent, [{ type: 'ready', at: 0 }], '記住喇 names the word it was made on (換題 count 0)');
     show();
     assert.ok(cover().cls.has('locked'), '記住喇 locks the card');
     assert.deepEqual(lockBtns().map((b) => b.textContent), ['🔒 已鎖 — 㩒一下解鎖']);
@@ -2883,4 +2898,556 @@ test('undercover, one phone through the real play screen: the private deal walk,
     assert.equal(ph.gate(), 'table');
     ph.destroy();
   });
+});
+
+// ============================================================
+// 換題 — a fresh word pair without restarting (player feedback 「當唔熟悉個卡牌嘅時候可以換題目，唔使重開」)
+// ============================================================
+
+const SWAP = (at) => ({ type: 'swap', at });
+/** A pair as the bag keys it: the two words, in either order. */
+const pairKeyOf = (p) => [p.civ, p.und].sort().join('|');
+
+test('undercover 換題: a fresh pair for the SAME roles — new words, never one of this game\'s, the old pair stays used', () => {
+  let civIsA = 0;
+  for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    const sim = mk(6, { seed, cfg: { preset: 'blank' } });
+    const roles = clone(sim.state.roles);
+    const seen = [pairKeyOf(sim.state.pair)];
+    const usedBefore = sim.bag.stats('undercover').used;
+    for (let k = 1; k <= 3; k++) {
+      const asker = sim.players[(seed + k) % 6].id;
+      assert.ok(sim.act(asker, SWAP(k - 1)), `swap ${k}`);
+      const s = sim.state;
+      assert.deepEqual(s.roles, roles, 'nobody changes side: a swap cannot re-roll a role');
+      assert.equal(seen.includes(pairKeyOf(s.pair)), false, `swap ${k} brought back one of this game's pairs`);
+      seen.push(pairKeyOf(s.pair));
+      const entry = BANK.find((e) => pairKeyOf({ civ: e.a, und: e.b }) === pairKeyOf(s.pair));
+      assert.ok(entry, 'drawn from the bank');
+      if (s.pair.civ === entry.a) civIsA++;
+      for (const p of s.seats) {
+        const want = roles[p] === 'civilian' ? s.pair.civ : roles[p] === 'undercover' ? s.pair.und : null;
+        assert.equal(s.words[p], want, `${p} holds the new word of its own side`);
+        assert.equal(sim.view(p).me.word, want);
+      }
+      assert.deepEqual(s.pair.accept, [s.pair.civ], 'the white card now has to guess the NEW civilian word');
+      assert.equal(s.pair.cat, entry.cat);
+      assert.equal(s.swaps, k);
+      assert.equal(s.swapped.length, k);
+      assert.equal(sim.bag.stats('undercover').used, usedBefore + k, 'every pair drawn stays used: the old one is not put back');
+    }
+  }
+  assert.ok(civIsA > 3 && civIsA < 21, `which side of the new pair the civilians get is a coin: ${civIsA}/24`);
+});
+
+test('undercover 換題: nothing new in the chosen categories → any category (flagged); nothing new at all, or no bank → refused', () => {
+  // 交通 has a single pair: the swap goes to another category and says so, like a deal whose filter ran dry
+  const cat = mk(6, { seed: 3, cfg: { words: { cats: ['交通'], levels: [] } } });
+  assert.equal(cat.state.pair.cat, '交通');
+  assert.equal(cat.view('p1').relaxed, undefined);
+  assert.ok(cat.act('p1', SWAP(0)));
+  assert.notEqual(cat.state.pair.cat, '交通');
+  assert.equal(cat.view('p1').relaxed, true);
+  // a two-pair bank: one swap, then nothing new is left — refused, nothing changes (the bag would reshuffle the old ones)
+  const two = mk(5, { seed: 4, bank: BANK.slice(0, 2) });
+  assert.ok(two.act('p2', SWAP(0)));
+  unchanged(two, 'p3', SWAP(1));
+  assert.equal(two.host({ type: '@swap', at: 1 }), false);
+  // no bag, or a bank that is not loaded (core bag.draw throws): refused, never thrown
+  const s = mk(5, { seed: 5 }).state;
+  for (const bag of [null, undefined, {}, { draw() { throw new Error('bank not loaded: undercover'); } }]) {
+    const before = JSON.stringify(s);
+    let out;
+    assert.doesNotThrow(() => { out = E.act(clone(s), { pid: 'p1', action: SWAP(0) }, { rng: mulberry32(1), now: 1, bag }); });
+    assert.equal(JSON.stringify(out), before);
+  }
+});
+
+test('undercover 換題: everybody looks again, then the describing restarts from the first speaker', () => {
+  const sim = mk(6, { seed: 7, cfg: { speakSec: 30 } });
+  rig(sim, 'CCCCCU', { starter: 'p4' });
+  ready(sim);
+  const done = () => sim.act(sim.state.order[sim.state.turn], { type: 'done', at: view(sim, null).speak.id });
+  done();
+  done();
+  assert.equal(view(sim, null).speak.pid, 'p6');
+  const oldAt = view(sim, null).speak.id;
+  assert.ok(sim.act('p2', SWAP(0)));
+  assert.equal(phase(sim), 'deal', 'back to the cards');
+  assert.deepEqual(view(sim, null).deal, { ready: [], total: 6 }, 'nobody has seen the new word yet');
+  assert.equal(sim.state.deadline, null, 'no speaking clock runs over the cards');
+  assert.equal(view(sim, null).speak, undefined);
+  // a 記住喇 made on the old word does not count for the new one; one made on the new word (or a bare one) does
+  unchanged(sim, 'p1', { type: 'ready', at: 0 });
+  assert.ok(sim.act('p1', { type: 'ready', at: 1 }));
+  for (const p of ['p2', 'p3', 'p4', 'p5', 'p6']) sim.act(p, { type: 'ready' });
+  assert.equal(phase(sim), 'speak');
+  assert.equal(sim.state.round, 1, 'still round 1');
+  assert.deepEqual(sim.state.order, ['p4', 'p5', 'p6', 'p1', 'p2', 'p3'], 'from the same first speaker, in seat order');
+  assert.equal(sim.state.turn, 0);
+  assert.deepEqual(view(sim, 'p1').speak.spoke, [], 'nobody has described the new word yet');
+  assert.equal(sim.state.deadline, sim.now + 30_000, 'the first speaker gets a full clock');
+  // a 講完喇 made before the swap is stale, even for the same turn number
+  assert.equal(view(sim, null).speak.id, 'speak:1:round:0:swap1');
+  unchanged(sim, 'p4', { type: 'done', at: oldAt });
+  unchanged(sim, 'p4', { type: 'done', at: 'speak:1:round:0' });
+  // a swap in the discussion: the 開始投票 taps start over as well
+  speakAll(sim);
+  assert.equal(phase(sim), 'discuss');
+  sim.act('p1', { type: 'start-vote' });
+  sim.act('p2', { type: 'start-vote' });
+  assert.ok(sim.act('p3', SWAP(1)));
+  assert.equal(phase(sim), 'deal');
+  ready(sim);
+  assert.deepEqual(sim.state.order, ['p4', 'p5', 'p6', 'p1', 'p2', 'p3']);
+  speakAll(sim);
+  assert.deepEqual(view(sim, 'p1').discuss.want, [], '開始投票 taps from before the swap are gone');
+  openVote(sim);
+  assert.equal(phase(sim), 'vote');
+  assert.equal(sim.state.round, 1, 'the first vote is still the vote of round 1');
+});
+
+test('undercover 換題: announced without naming who asked; fresh cue ids, so the narrator reads every line and 下一步 never skips one', () => {
+  const sim = mk(5, { seed: 9 });
+  rig(sim, 'CCCCU');
+  ready(sim);
+  const before = sim.cue().id;
+  assert.equal(before, 'speak:1:round:0');
+  assert.ok(sim.host({ type: ACT.CUE_DONE, id: before }));
+  assert.ok(sim.act('p3', SWAP(0)));
+  const c = sim.cue();
+  assert.equal(c.id, 'deal:swap:1');
+  assert.match(c.text, /^有人唔識個詞，換咗新題目。/);
+  assert.match(c.text, /再睇一次自己個詞/);
+  for (const p of sim.players) assert.ok(!c.text.includes(p.name) && !c.text.includes(p.id), `no name in 「${c.text}」`);
+  // 💡: public, the same for every seat whatever its role
+  assert.match(sim.view('p1').hint, /換咗新題目/);
+  assert.equal(sim.view('p5').hint, sim.view('p1').hint, 'the undercover is told the same thing');
+  assert.match(sim.view(null).hint, /換咗新題目/);
+  ready(sim);
+  assert.equal(sim.cue().id, 'speak:1:round:0:swap1', 'a new line for the first speaker');
+  assert.ok(sim.host({ type: ACT.NEXT }));
+  assert.equal(sim.state.turn, 0, 'the first 下一步 finishes the fresh line, it does not skip the speaker');
+  speakAll(sim);
+  assert.equal(sim.cue().id, 'discuss:1:swap1');
+  assert.ok(sim.act('p1', SWAP(1)));
+  assert.equal(sim.cue().id, 'deal:swap:2', 'every swap is its own line');
+});
+
+test('undercover 換題: only until the first vote opens, at most 3 times, once however many confirm together', () => {
+  const sim = mk(6, { seed: 11 });
+  rig(sim, 'CCCCCU');
+  assert.deepEqual(view(sim, 'p1').swap, { n: 0, left: 3, open: true });
+  assert.deepEqual(sim.legal('p1').filter((a) => a.type === 'swap'), [{ type: 'swap', at: 0 }]);
+  // two phones confirm at the same moment: one swap
+  assert.ok(sim.act('p1', SWAP(0)));
+  unchanged(sim, 'p2', SWAP(0));
+  // garbage counts, foreign seats, the host's own type from a seat
+  for (const at of [undefined, null, '1', 1.5, 2, -1, {}, [1]]) unchanged(sim, 'p2', { type: 'swap', at });
+  unchanged(sim, 'ghost', SWAP(1));
+  unchanged(sim, 'p2', { type: '@swap', at: 1 });
+  for (const junk of [{ type: '@swap' }, { type: '@swap', at: '1' }, { type: '@swap', at: 0 }]) assert.equal(sim.host(junk), false);
+  assert.ok(sim.host({ type: '@swap', at: 1 }));
+  ready(sim);
+  assert.ok(sim.act('p6', SWAP(2)), 'the speaking of round 1 is still in the window');
+  assert.deepEqual(view(sim, null).swap, { n: 3, left: 0, open: false });
+  unchanged(sim, 'p1', SWAP(3));
+  assert.equal(sim.host({ type: '@swap', at: 3 }), false);
+  assert.deepEqual(sim.legal('p1').filter((a) => a.type === 'swap'), []);
+  assert.deepEqual(E.hostActions(sim.state), []);
+  assert.equal(new Set([sim.state.pair, ...sim.state.swapped].map(pairKeyOf)).size, 4, 'four different pairs');
+  // the window closes the moment the first vote opens, and never comes back
+  const w = mk(6, { seed: 12 });
+  rig(w, 'CCCCCU');
+  toVote(w);
+  assert.equal(view(w, 'p1').swap.open, false);
+  unchanged(w, 'p1', SWAP(0));
+  assert.equal(w.host({ type: '@swap', at: 0 }), false);
+  voteOut(w, 'p1');                                         // a civilian goes; the game goes on
+  assert.equal(view(w, 'p1').swap.open, false);
+  goOn(w);
+  assert.equal(phase(w), 'speak');
+  assert.equal(w.state.round, 2);
+  unchanged(w, 'p2', SWAP(0));
+  assert.deepEqual(view(w, 'p2').swap, { n: 0, left: 3, open: false });
+  assert.deepEqual(w.legal('p2').filter((a) => a.type === 'swap'), []);
+  // a PK straight after the first vote is past the window too
+  const p = mk(6, { seed: 13 });
+  rig(p, 'CCCCCU');
+  toVote(p);
+  castVotes(p, { p1: 'p2', p2: 'p1', p3: 'p1', p4: 'p2', p5: 'p3', p6: 'p4' });
+  assert.equal(p.state.elim.kind, 'pk');
+  goOn(p);
+  assert.equal(phase(p), 'speak');
+  unchanged(p, 'p1', SWAP(0));
+});
+
+test('undercover 換題: the host swaps from ⋯ — engine.hostActions offers it, counting down, only while a swap can be asked for', () => {
+  const sim = mk(5, { seed: 14 });
+  rig(sim, 'CCCCU');
+  const menu = () => E.hostActions(sim.state);
+  assert.equal(typeof E.hostActions, 'function');
+  assert.deepEqual(menu(), [{ label: '🔄 換題（仲可以換 3 次）', action: { type: '@swap', at: 0 } }]);
+  assert.ok(sim.host(menu()[0].action));
+  assert.equal(sim.state.swaps, 1);
+  assert.equal(phase(sim), 'deal');
+  assert.deepEqual(menu(), [{ label: '🔄 換題（仲可以換 2 次）', action: { type: '@swap', at: 1 } }]);
+  for (const h of menu()) assert.ok([...h.label].length <= 24 && h.action.type.startsWith('@'), 'what the session keeps (≤ 24 chars, an @ type)');
+  ready(sim);
+  assert.equal(menu().length, 1, 'during the speaking too');
+  toVote(sim);
+  assert.deepEqual(menu(), [], 'gone once the vote opens');
+});
+
+test('undercover 換題: absent seats — the new deal does not wait for them, their card holds the new word, they cannot ask', () => {
+  const sim = mk(6, { seed: 15 });
+  rig(sim, 'CCCCCU', { starter: 'p1' });
+  ready(sim);
+  assert.ok(sim.host(ABSENT('p5')));
+  unchanged(sim, 'p5', SWAP(0));
+  assert.deepEqual(sim.legal('p5'), [], 'an absent seat has nothing to do, 換題 included');
+  assert.ok(sim.act('p2', SWAP(0)));
+  assert.deepEqual(sim.focus().pids, ['p1', 'p2', 'p3', 'p4', 'p6'], 'the new deal does not wait for the absent seat');
+  assert.equal(view(sim, null).deal.total, 5);
+  assert.equal(E.blocking(sim.state, 'p5'), false);
+  assert.equal(sim.view('p5').me.word, sim.state.pair.civ, 'its card holds the new word for when it comes back');
+  assert.equal(sim.view('p6').me.word, sim.state.pair.und);
+  for (const p of ['p1', 'p2', 'p3', 'p4', 'p6']) sim.act(p, { type: 'ready', at: 1 });
+  assert.equal(phase(sim), 'speak', 'the deal was only waiting on the seats at the table');
+  // back during the new deal: it is waited on again, and may ask too
+  const back = mk(6, { seed: 16 });
+  rig(back, 'CCCCCU');
+  assert.ok(back.host(ABSENT('p6')));
+  assert.ok(back.act('p1', SWAP(0)));
+  assert.ok(back.host(PRESENT('p6')));
+  assert.ok(back.focus().pids.includes('p6'));
+  assert.ok(back.act('p6', SWAP(1)));
+});
+
+test('undercover 換題 one phone: every seat is handed the phone again — a new gate step named for the new word (§7.1)', () => {
+  const sim = mk(4, { seed: 17 });
+  rig(sim, 'CCCU');
+  sim.act('p1', { type: 'ready' });
+  sim.act('p2', { type: 'ready' });
+  assert.deepEqual(sim.focus(), { pids: ['p3', 'p4'], label: '睇詞語' });
+  assert.ok(sim.act('p3', SWAP(0)));
+  assert.deepEqual(sim.focus(), { pids: ['p1', 'p2', 'p3', 'p4'], step: 'deal:swap:1', label: '新題目，再睇詞語' },
+    'the seats that had looked are called again, the one on screen too (a new step)');
+  for (const p of sim.players) assert.equal(E.blocking(sim.state, p.id), true);
+  sim.act('p1', { type: 'ready', at: 1 });
+  assert.deepEqual(sim.focus().pids, ['p2', 'p3', 'p4']);
+  assert.ok(sim.act('p2', SWAP(1)));
+  assert.equal(sim.focus().step, 'deal:swap:2', 'every swap is a step of its own');
+});
+
+test('undercover 換題: nothing secret in any view or the snapshot — who asked is stored nowhere, the old words come out only at the end', () => {
+  const make = () => {
+    const s = mk(6, { seed: 18, cfg: { preset: 'blank' } });
+    rig(s, 'CCCCUB', { civ: '蘋果', und: '雪梨' });
+    ready(s);
+    return s;
+  };
+  // the same swap asked by a civilian, the undercover, the white card or the host leaves the very same state
+  const sims = ['p1', 'p5', 'p6'].map((pid) => { const s = make(); assert.ok(s.act(pid, SWAP(0))); return s; });
+  const host = make();
+  assert.ok(host.host({ type: '@swap', at: 0 }));
+  for (const s of [...sims.slice(1), host]) assert.deepEqual(s.state, sims[0].state, 'who asked leaves no trace');
+  const sim = sims[0];
+  checkViews(sim);                                           // public part identical, own word only, old pair nowhere
+  assert.deepEqual(view(sim, null).swap, { n: 1, left: 2, open: true });
+  const tableJson = JSON.stringify(view(sim, null));
+  for (const w of ['蘋果', '雪梨', sim.state.pair.civ, sim.state.pair.und]) assert.ok(!tableJson.includes(w), `${w} on the table`);
+  for (const p of sim.players) assert.ok(!JSON.stringify(sim.view(p.id)).includes('蘋果') && !JSON.stringify(sim.view(p.id)).includes('雪梨'));
+  // a resync (snapshot → JSON → restore) shows the same thing
+  const restored = JSON.parse(JSON.stringify(sim.state));
+  for (const pid of [null, 'p1', 'p5', 'p6']) assert.deepEqual(E.view(restored, pid), sim.view(pid));
+  // a snapshot from before 換題 existed (no swaps / swapped) still plays, and can swap
+  const legacy = make();
+  delete legacy.state.swaps;
+  delete legacy.state.swapped;
+  assert.deepEqual(view(legacy, null).swap, { n: 0, left: 3, open: true });
+  assert.equal(legacy.cue().id, 'speak:1:round:0');
+  assert.ok(legacy.act('p2', SWAP(0)));
+  assert.equal(legacy.state.swaps, 1);
+  assert.equal(legacy.state.swapped.length, 1);
+  // the end: the result says what was swapped (now it is harmless)
+  roundOut(sim, 'p5');
+  assert.equal(phase(sim), 'speak', 'the undercover is out; the white card is still in');
+  roundOut(sim, 'p6', { proceed: false });
+  sim.act('p6', { type: 'guess', word: '西瓜' });
+  goOn(sim);
+  assert.equal(phase(sim), 'over');
+  const res = sim.result();
+  assert.ok(res.lines.includes('中途換過 1 次題目，之前：平民「蘋果」、臥底「雪梨」'), res.lines.join('\n'));
+  assert.ok(res.lines[1].startsWith('詞語：平民「') && !res.lines[1].includes('蘋果'), 'the words line is the pair that was played');
+});
+
+test('undercover 換題: random play that swaps (the fuzzer asks for it) — roles never move, every pair is new, views stay clean, games end', () => {
+  let swaps = 0;
+  for (const n of [4, 6, 9, 12]) {
+    for (let seed = 1; seed <= 14; seed++) {
+      const sim = new Sim(game, { n, seed: 9000 + n * 50 + seed, config: fuzzConfig(n, seed), banks });
+      const roles = clone(sim.state.roles);
+      let k = 0;
+      sim.runRandom({
+        maxSteps: 40000,
+        onStep(s) {
+          const st = s.state;
+          assert.deepEqual(st.roles, roles, 'a swap never re-rolls a role');
+          const keys = [st.pair, ...st.swapped].map(pairKeyOf);
+          assert.equal(new Set(keys).size, keys.length, 'no pair twice in one game');
+          assert.ok(st.swaps <= 3 && st.swaps === st.swapped.length);
+          if (st.history.length) {
+            assert.ok(s.players.every((p) => !s.legal(p.id).some((a) => a.type === 'swap')), 'no swap after the first vote');
+            assert.deepEqual(E.hostActions(st), []);
+          }
+          // (the leak walker reads the config value guessWinner: 'blank' as a role, so those tables skip it)
+          if (++k % 3 === 0 && st.cfg.guessWinner !== 'blank') checkViews(s);
+        },
+      });
+      swaps += sim.state.swaps;
+      assert.equal(sim.state.phase, 'over');
+      if (sim.state.swaps) assert.ok(sim.result().lines.some((l) => l.startsWith(`中途換過 ${sim.state.swaps} 次題目`)));
+    }
+  }
+  assert.ok(swaps > 30, `the fuzzer should swap: ${swaps}`);
+});
+
+test('undercover 📖 rules: 換題 is explained — two taps, nobody named, roles kept, from the first speaker, 3 per game, not after the first vote', () => {
+  const body = rules.sections.find((s) => s.title === '換題')?.body ?? '';
+  for (const bit of ['唔識呢個詞？換題', '㩒兩下', '唔會講係邊個', '有人唔識個詞，換咗新題目', '身份唔變', '第一個講嘅人', '最多換 3 次', '第一次投票開始之後就唔可以再換', '⋯']) {
+    assert.ok(body.includes(bit), `${bit} in 「${body}」`);
+  }
+  assert.match(rules.sections.find((s) => s.title === '單機玩法').body, /換題/);
+});
+
+/** A seat's own phone (one seat, one phone): the UI with a plain api. `send` acts on the sim unless told otherwise. */
+function mountOwnPhone(ui, comps, sim, pid, { send, confirm } = {}) {
+  const root = new UEl('div');
+  const log = { sent: [], toasts: [], sfx: [] };
+  const handle = ui.mount(root, {
+    me: pid, players: sim.players, isHost: false, meta, config: sim.state.cfg,
+    send: (a) => { log.sent.push(a); return send ? send(a) : sim.act(pid, a); },
+    now: () => sim.now, sfx: (n) => log.sfx.push(n), toast: (t) => log.toasts.push(t), components: comps,
+    ...(confirm ? { confirm } : {}),
+  });
+  const show = () => handle.update(sim.view(pid), { focus: sim.focus(), paused: false });
+  show();
+  return { root, handle, log, show };
+}
+
+test('undercover ui 換題: a small two-tap control under your own word card; every phone flips to the new word with a notice', async () => {
+  await withUndercoverUi(async (ui, comps) => {
+    const sim = mk(6, { seed: 19, cfg: { preset: 'blank' } });
+    rig(sim, 'CCCCUB', { starter: 'p1' });
+    const swapBtn = (root) => uFind(root, (n) => n.tag === 'button' && n.cls.has('uc-swap-btn'))[0];
+    const shownSwap = (root) => { const b = swapBtn(root); return !!b && uShown(b); };
+    const a = mountOwnPhone(ui, comps, sim, 'p2');
+    const u = mountOwnPhone(ui, comps, sim, 'p5');            // the undercover
+    const w = mountOwnPhone(ui, comps, sim, 'p6');            // the white card
+    // the deal: the same quiet control on every card — the white card's too (a missing one would be a tell)
+    for (const m of [a, u, w]) {
+      assert.ok(shownSwap(m.root), 'shown on the deal screen');
+      assert.equal(swapBtn(m.root).textContent, '🔄 唔識呢個詞？換題');
+      assert.ok(swapBtn(m.root).cls.has('btn-sm') && !swapBtn(m.root).cls.has('btn-primary'), 'small, not a big button');
+    }
+    assert.ok(!uWords(a.root).includes('新題目'), 'no notice before any swap');
+    // the speaking: it sits with the card in 睇返我個詞, not on the speaking screen itself
+    ready(sim);
+    for (const m of [a, u, w]) m.show();
+    assert.ok(!shownSwap(a.root), 'closed panel: no control');
+    uClick(uFind(a.root, (n) => n.cls.has('uc-wordtoggle'))[0]);
+    assert.ok(shownSwap(a.root), 'with the card in 睇返我個詞');
+    // two taps: the first only arms
+    uClick(swapBtn(a.root));
+    assert.equal(sim.state.swaps, 0, 'one tap does nothing yet');
+    assert.equal(swapBtn(a.root).textContent, '再㩒一次：換新題目？');
+    uClick(swapBtn(a.root));
+    assert.deepEqual(a.log.sent, [{ type: 'swap', at: 0 }]);
+    assert.equal(sim.state.swaps, 1);
+    assert.equal(phase(sim), 'deal');
+    // every phone flips to the deal with the notice, the card unlocked for one hold, one sound for everybody
+    for (const m of [a, u, w]) {
+      m.show();
+      const words = uWords(m.root);
+      assert.ok(words.includes('🔄 新題目！再睇一次張牌') && words.includes('有人唔識個詞，換咗新題目'), words);
+      const notice = uWords(uFind(m.root, (n) => n.cls.has('uc-swapped'))[0]);
+      for (const p of sim.players) assert.ok(!notice.includes(p.name), `nobody is named as having asked: ${notice}`);
+      const cover = uFind(m.root, (n) => n.cls.has('c-cover'))[0];
+      assert.ok(cover && uShown(cover) && !cover.cls.has('locked'), 'the new word is one hold away');
+      assert.ok(m.log.sfx.includes('deal'));
+      assert.equal(swapBtn(m.root).textContent, '🔄 唔識呢個詞？換題', 'the control is back, unarmed');
+    }
+    // 記住喇 names the new word's swap count
+    uClick(uFind(a.root, (n) => n.tag === 'button' && uShown(n) && n.textContent.includes('記住喇'))[0]);
+    assert.deepEqual(a.log.sent.at(-1), { type: 'ready', at: 1 });
+    // two more swaps (the host's): then 「用晒」 instead of the control, while round 1 lasts
+    sim.host({ type: '@swap', at: 1 });
+    sim.host({ type: '@swap', at: 2 });
+    for (const m of [a, u, w]) m.show();
+    assert.ok(!shownSwap(a.root));
+    assert.ok(uWords(a.root).includes('今局換題次數用晒（最多 3 次）'));
+    // after the first vote opens: neither
+    toVote(sim);
+    a.show();
+    uClick(uFind(a.root, (n) => n.cls.has('uc-wordtoggle'))[0]);
+    assert.ok(!uWords(a.root).includes('換題'), uWords(a.root));
+    for (const m of [a, u, w]) m.handle.destroy();
+  });
+});
+
+test('undercover ui 換題: a refused swap says so; a shared phone\'s table screen never offers it, a seat\'s screen does (the shell\'s confirm)', async () => {
+  await withUndercoverUi(async (ui, comps) => {
+    const sim = mk(5, { seed: 20 });
+    rig(sim, 'CCCCU');
+    const swapBtn = (root) => uFind(root, (n) => n.tag === 'button' && n.cls.has('uc-swap-btn'))[0];
+    // the room said no (somebody else's swap got there first, the bank had nothing new, the game is paused): a toast
+    const no = mountOwnPhone(ui, comps, sim, 'p1', { send: () => Promise.resolve(false) });
+    uClick(swapBtn(no.root));
+    uClick(swapBtn(no.root));
+    assert.deepEqual(no.log.sent, [{ type: 'swap', at: 0 }]);
+    assert.ok(swapBtn(no.root).disabled, 'no second request while the first is on its way');
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert.deepEqual(no.log.toasts, ['而家換唔到題目']);
+    assert.equal(swapBtn(no.root).disabled, false, 'it can be asked again');
+    no.handle.destroy();
+    // armed, then somebody else's swap lands: the second tap is not a yes to swapping the NEW word as well
+    const race = mk(5, { seed: 21 });
+    rig(race, 'CCCCU');
+    const late = mountOwnPhone(ui, comps, race, 'p2');
+    uClick(swapBtn(late.root));
+    assert.ok(race.host({ type: '@swap', at: 0 }));
+    late.show();
+    assert.equal(swapBtn(late.root).textContent, '🔄 唔識呢個詞？換題', 'disarmed when the swap landed');
+    uClick(swapBtn(late.root));
+    assert.deepEqual(late.log.sent, [], 'that tap only arms again');
+    uClick(swapBtn(late.root));
+    assert.deepEqual(late.log.sent, [{ type: 'swap', at: 1 }]);
+    assert.equal(race.state.swaps, 2);
+    late.handle.destroy();
+    // the same with the shell's confirm, which keeps its own arm: a yes to an arm made on the old word is not sent
+    const race2 = mk(5, { seed: 22 });
+    rig(race2, 'CCCCU');
+    let armed = false;
+    const shellConfirm = () => { if (armed) { armed = false; return true; } armed = true; return false; };
+    const sh = mountOwnPhone(ui, comps, race2, 'p4', { confirm: shellConfirm });
+    uClick(swapBtn(sh.root));
+    assert.ok(race2.host({ type: '@swap', at: 0 }));
+    sh.show();
+    uClick(swapBtn(sh.root));
+    assert.deepEqual(sh.log.sent, [], 'not sent: the arm was made on the old word');
+    assert.equal(race2.state.swaps, 1);
+    uClick(swapBtn(sh.root));
+    uClick(swapBtn(sh.root));
+    assert.deepEqual(sh.log.sent, [{ type: 'swap', at: 1 }], 'two fresh taps do it');
+    assert.equal(race2.state.swaps, 2);
+    sh.handle.destroy();
+    // one phone: the table screen (the phone in the middle) has no card, so no 換題; a seat's own screen has it,
+    // armed through the shell's confirm (api.confirm)
+    const t = mountUndercoverShared(ui, comps, sim, null);
+    assert.ok(!uWords(t.root).includes('換題'), uWords(t.root));
+    t.handle.destroy();
+    const s = mountUndercoverShared(ui, comps, sim, 'p3');
+    assert.ok(swapBtn(s.root) && uShown(swapBtn(s.root)));
+    uClick(swapBtn(s.root));
+    assert.deepEqual(s.log.confirms, ['換新題目？'], 'the first tap arms through the shell');
+    assert.deepEqual(s.log.sent, []);
+    uClick(swapBtn(s.root));
+    assert.deepEqual(s.log.sent, [{ type: 'swap', at: 0 }]);
+    s.handle.destroy();
+  });
+});
+
+test('undercover 換題, one phone through the real play screen: 睇返我個詞 → 換題 (two taps) → every seat is handed the phone again for the new word', async () => {
+  await withShell(async (dom) => {
+    const { mount } = await import('../js/games/undercover/ui.js?v=1');
+    const sim = mk(4, { seed: 472 });
+    rig(sim, 'CCCU', { starter: 'p1' });
+    const ph = await onePhoneShell(dom, sim, mount);
+    const name = (pid) => sim.players.find((p) => p.id === pid).name;
+    for (const pid of ['p1', 'p2', 'p3', 'p4']) {
+      assert.equal(ph.gate(), 'private', `${pid}: ${ph.gateText()}`);
+      await ph.tapGate();
+      assert.ok(ph.button('唔識呢個詞？換題'), 'each seat\'s own card offers it');
+      await ph.tapIn('記住喇');
+    }
+    assert.equal(phase(sim), 'speak');
+    assert.equal(ph.gate(), 'table');
+    await ph.tapGate();
+    assert.ok(!ph.button('換題'), 'the table screen never offers it: only a seat\'s own card');
+    await ph.tapIn(`${name('p1')} 講完喇`);
+    assert.equal(sim.state.turn, 1);
+    // 小美 (p3) does not know the word: 睇返我個詞 → her own card → 換題, two taps
+    await ph.tapIn('睇返我個詞');
+    await ph.tap(ph.sheetButton(name('p3')));
+    await ph.tapGate();
+    assert.equal(ph.st.activeSeat, 'p3');
+    await ph.tapIn('唔識呢個詞？換題');
+    assert.equal(sim.state.swaps, 0, 'the first tap only arms');
+    await shWait(400);
+    await ph.tapIn('換新題目');
+    assert.equal(sim.state.swaps, 1);
+    assert.equal(phase(sim), 'deal');
+    // every seat gets its private gate again — the one holding the phone first, then round the table
+    const order = [];
+    for (let guard = 0; phase(sim) === 'deal' && guard < 8; guard++) {
+      assert.equal(ph.gate(), 'private', ph.gateText());
+      assert.ok(ph.gateText().includes('新題目，再睇詞語'), ph.gateText());
+      await ph.tapGate();
+      order.push(ph.st.activeSeat);
+      assert.ok(ph.text().includes('新題目！再睇一次張牌'), ph.text());
+      await ph.tapIn('記住喇');
+    }
+    assert.deepEqual(order, ['p3', 'p4', 'p1', 'p2']);
+    assert.equal(phase(sim), 'speak');
+    assert.equal(view(sim, null).speak.pid, 'p1', 'the describing starts again from the first speaker');
+    assert.equal(ph.gate(), 'table', 'and the phone goes back to the middle');
+    ph.destroy();
+  });
+});
+
+test('undercover 換題 missed re-deal: a seat that never looked is told its word changed (marked absent through it, or the host skipped the deal)', () => {
+  // marked absent through the new deal, then back: round 1 is already running
+  const sim = mk(5, { seed: 21 });
+  rig(sim, 'CCCCU');
+  ready(sim);
+  assert.ok(sim.act('p1', SWAP(0)));
+  assert.ok(sim.host(ABSENT('p3')));
+  for (const p of ['p1', 'p2', 'p4', 'p5']) sim.act(p, { type: 'ready', at: 1 });
+  assert.equal(phase(sim), 'speak');
+  assert.ok(sim.host(PRESENT('p3')));
+  const v3 = sim.view('p3');
+  assert.equal(v3.me.newWord, true);
+  assert.equal(v3.me.word, sim.state.pair.civ, 'its card holds the new word');
+  assert.ok(/新題目/.test(v3.hint), v3.hint);
+  assert.equal(sim.view('p2').me.newWord, undefined, 'the seats that looked are not nagged');
+  assert.equal(JSON.stringify(view(sim, null)).includes('newWord'), false, 'the table never learns who');
+  assert.deepEqual(sim.focus(), { pids: ['p3'], step: 'deal:swap:1', label: '新題目，再睇詞語' }, 'a shared phone hands it to that seat');
+  assert.ok(sim.legal('p3').some((a) => a.type === 'ready'));
+  assert.equal(E.blocking(sim.state, 'p3'), false, 'the speaking is not held up for it');
+  assert.ok(sim.act('p3', { type: 'ready', at: 1 }));
+  assert.equal(phase(sim), 'speak', 'a late 記住喇 moves nothing');
+  assert.equal(sim.view('p3').me.newWord, undefined);
+  assert.equal(sim.focus(), null);
+
+  // the host pressed 下一步 through the deal
+  const sk = mk(5, { seed: 22 });
+  rig(sk, 'CCCCU');
+  ready(sk);
+  assert.ok(sk.act('p1', SWAP(0)));
+  sk.act('p1', { type: 'ready', at: 1 });
+  assert.ok(sk.host({ type: ACT.NEXT }));
+  if (phase(sk) === 'deal') assert.ok(sk.host({ type: ACT.NEXT }));
+  assert.equal(phase(sk), 'speak');
+  assert.equal(sk.view('p1').me.newWord, undefined);
+  for (const p of ['p2', 'p3', 'p4', 'p5']) assert.equal(sk.view(p).me.newWord, true, p);
+  for (const p of ['p2', 'p3', 'p4', 'p5']) sk.act(p, { type: 'ready', at: 1 });
+  assert.equal(sk.focus(), null);
+
+  // no swap: skipping the deal never raises the notice
+  const plain = mk(5, { seed: 23 });
+  rig(plain, 'CCCCU');
+  assert.ok(plain.host({ type: ACT.NEXT }));
+  if (phase(plain) === 'deal') plain.host({ type: ACT.NEXT });
+  assert.equal(plain.view('p2').me.newWord, undefined);
 });

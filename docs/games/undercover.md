@@ -118,6 +118,7 @@ seconds ×3; `categories` `words`. Select options are `{value, label}`. The `cat
 ## 3. Flow
 
 Phases: `deal → speak → discuss → vote → elim → (speak | over)`. PK reuses `speak` and `vote` with `kind: 'pk'`.
+換題 (§3.10) goes from `deal`, `speak` or `discuss` back to `deal` with a fresh pair, before the first vote only.
 Every step has a narration cue; none is blocking. The host phone has no special screen: it is a player's
 phone, plus the shell's generic menu (暫停 / 下一步 / 旁白 / 代佢做).
 
@@ -141,11 +142,15 @@ the shell shows it only when the player taps 💡.
 | After 記住喇 | the card **locks itself** (sound `lock`, same for every role); text 「✓ 你已經記住咗」; 「想再睇一次？㩒 🔓 解鎖，睇完記得再鎖返。」 |
 | Table / spectator | 「大家逐個睇緊自己嘅詞語，你係旁觀者。」 (a shared phone in the middle, §4: heading 「睇詞語」 instead of 「你嘅詞語」, and 「部手機逐個傳：輪到嘅人睇自己個詞。」) + the same progress line |
 | Header (all) | 「今局：平民 5 · 臥底 1 · 白板 1」 (counts are announced) and the seat strip |
+| Under the card (every seat, the white card's too) | the quiet 換題 control 「🔄 唔識呢個詞？換題」 (§3.10) |
+| After a 換題 | the screen is built afresh with the notice 「🔄 新題目！再睇一次張牌」 / 「有人唔識個詞，換咗新題目。」 (table / spectator: 「🔄 換咗新題目」, and on a shared phone 「部手機逐個傳：輪到嘅人再睇一次自己個詞。」); lead 「睇清楚你個新詞，記住就㩒「記住喇」。」 |
 
-Hint: 「㩒住張卡睇你個詞，記住咗就㩒「記住喇」。」 → after 記住喇 「等其他人睇完。唔記得個詞，可以㩒 🔓 再睇。」
+Hint: 「㩒住張卡睇你個詞，記住咗就㩒「記住喇」。唔識個詞？卡下面可以換題。」 → after 記住喇 「等其他人睇完。唔記得個詞，可以㩒 🔓 再睇。」
+After a 換題: 「換咗新題目！㩒住張卡再睇一次，記住就㩒「記住喇」。」 (table: 「換咗新題目，大家逐個再睇一次自己個詞。」)
 
 Narration (cue `deal`): 「準備開始。今局有 5 個平民、1 個臥底。逐個睇自己個詞，記住就㩒「記住喇」。」 (device-neutral: it fits a
-phone each and one phone passed round alike — one-phone playtest C4)
+phone each and one phone passed round alike — one-phone playtest C4). After a 換題 (cue `deal:swap:{n}`):
+「有人唔識個詞，換咗新題目。逐個再睇一次自己個詞，記住就㩒「記住喇」，然後由第一個人重新講過。」
 
 Transition: when the last seat taps 記住喇 → round 1. No timer. A seat that never confirms blocks the game:
 the shell's stall prompt (`focus` lists the unconfirmed seats) offers 「代佢做」 → `autoAct` = ready. Host
@@ -313,6 +318,50 @@ C / U / B = civilians / undercovers / white cards alive, I = U + B, T = C + I, n
 If the last undercover goes but a white card remains, the game continues (the white card counts as infiltrator).
 Every threshold ends the game at T = 2, so a vote never happens with 2 players left.
 
+### 3.10 換題 — a fresh pair without restarting (player feedback 2026-12)
+
+Real play: 「誰是臥底嘅題目可以選擇換題目，唔使特別重開過咁樣換，當唔熟悉個卡牌嘅時候！」 Somebody does not know their word
+(a Japanese dish, an unfamiliar brand): the table swaps to a new pair and keeps going.
+
+- **Where.** On a seat's **own word-card screen** only: a small ghost button 「🔄 唔識呢個詞？換題」 under the card (deal
+  screen, and the 🃏 睇返我個詞 panel during the speaking and the discussion). Never a big button, never on the table
+  screen of a shared phone (that screen never shows a card). The **white card's card has the same control** — a
+  missing one would be a tell — and its swap is accepted like anyone's. The host can also swap from ⋯ (「🎛️ 🔄 換題
+  （仲可以換 3 次）」, `engine.hostActions` → `@swap`).
+- **Two taps.** The first arms it (「再㩒一次：換新題目？」, the shell's `api.confirm`; a fallback arm in the game for an
+  older shell), the second sends `{ type: 'swap', at }`. While the request is on its way the button is disabled; a
+  refusal (another swap got there first, nothing new in the bank, paused) toasts 「而家換唔到題目」.
+- **When.** From the deal until the **first vote of the game opens** (`deal` / `speak` / `discuss` with an empty
+  history). After that a swap would throw the clues away, so it is gone (📖 says so). **At most 3 per game**; once
+  used up the control becomes 「今局換題次數用晒（最多 3 次）」 for the rest of round 1.
+- **What changes.** A fresh pair from the bag with the host's word filter (if that filter has nothing new left: any
+  category, flagged like the deal, `view.relaxed`) — **never a pair this game has already had** (the engine excludes
+  them; the old pair stays used in the bag, so it is not dealt again until that pool of the bank runs out). A coin decides again
+  which side the civilians get. **The roles stay exactly as dealt** (the same seats stay 臥底 / 白板), so a swap leaks
+  nothing and cannot re-roll a role. The white card now guesses the new civilian word.
+- **What everybody sees.** `phase` goes back to `deal`: every present seat must look again and tap 記住喇 (the card
+  unlocks itself on its own phone, one `deal` sound on every phone alike, the deal screen carries 「🔄 新題目！再睇一次張牌」).
+  Then round 1 starts again **from the same first speaker** (`starter`), nobody counted as having spoken; any
+  開始投票 taps are gone.
+- **Who asked is never said or stored.** The table hears/sees 「有人唔識個詞，換咗新題目」; the engine keeps no trace of
+  the asker (the same swap from any seat or the host leaves an identical state — tested).
+- **A seat that missed the re-deal.** The host can end the new deal without a seat (marking it 💤 through it, or 下一步).
+  Round 1 then runs while that seat has not seen its new word. Its own view says so, privately: `me.newWord`, a banner
+  「🔄 換咗新題目，你個詞唔同咗！㩒 🃏 睇返我個詞」 with a 「記住喇」 button (a late `ready`, which moves nothing else), and a
+  matching 💡 hint. On a shared phone `focus` calls that seat once with step `deal:swap:{n}` / label 「新題目，再睇詞語」.
+  The table view never says who; the speaking is never held up for it (`blocking` stays false). Skipping the deal with
+  no swap marks everybody ready as before.
+- **Stale taps.** `swap.at` = the swap count the tap was made on: two people confirming together swap once. A
+  記住喇 carries the same `at` (`{ type: 'ready', at }`), so one made on the old word is not counted for the new word.
+  The speaking step ids carry the swap number (`speak:1:round:0:swap1`), so a 講完喇 from before the swap is dropped.
+- **One phone (§4).** The swap is asked on a seat's own screen (the deal gate, or 🃏 睇返我個詞 → pick your name). Then
+  `focus` = every present seat again with a **new step** `deal:swap:{n}` and label 「新題目，再睇詞語」, so every seat —
+  the one holding the phone too — gets its private gate again (DESIGN §7.1 #2), clockwise from the holder.
+- **Absent seats** are not waited on in the new deal; their card holds the new word for when they are back; an
+  absent seat cannot ask (`@present` during the new deal puts it back in the walk).
+- **The end.** The result adds 「中途換過 1 次題目，之前：平民「蘋果」、臥底「雪梨」」 (only then: mid-game an old pair
+  would tell a seat which side it was on).
+
 ## 4. Single-device play (`singleDevice: 'full'`)
 
 One phone passed around (or the table's phone with several seats). It follows the shared-phone contract (DESIGN §7.1;
@@ -346,6 +395,10 @@ one seat behind a pass gate.
   「大家輪流投緊票：部手機會逐個交，全部投完先公佈。」
 - **white card guess**: `focus` = that seat with `step: 'guess:{seq}'` and `label: '白板估詞'` — a new step, so the
   white card who cast the last ballot is gated again before typing (#2).
+- **換題** (§3.10): asked on a seat's own screen (the deal gate, or 🃏 睇返我個詞 → your name), two taps through the
+  shell's confirm. Then `focus` = every present seat with `step: 'deal:swap:{n}'`, `label: '新題目，再睇詞語'` → every seat,
+  the holder first, gets 「交俾 X · 其他人唔好望 · 新題目，再睇詞語」 again; after the last 記住喇 the phone goes back to
+  the middle for the speaking, from the first speaker. The table screen never offers 換題.
 - A seat's own screen on a shared phone never says 「你」 to the table: no 「輪到你講！」, no is-me highlight (#20);
   `api.components.VotePanel` drops 「（你）」. A seat screen's own 開始投票 still counts the phone's other seats
   (`seats`) and, on a whole-table phone, also takes the second tap.
@@ -367,6 +420,8 @@ one seat behind a pass gate.
 | `roles` | **PRIVATE** seat → civilian / undercover / blank |
 | `words` | **PRIVATE** seat → word, `null` for the white card |
 | `pair` | **PRIVATE until `over`**: `{civ, und, accept[], cat, level}` |
+| `swaps` | public: 換題 so far (0–3); missing in an older snapshot = 0 |
+| `swapped` | **PRIVATE until `over`**: the pairs swapped out, `{civ, und, cat}` in order (they would tell a seat its side) |
 | `ready`, `round`, `starter`, `firstSeat`, `roundOrder`, `order`, `turn`, `speakKind` | speaking |
 | `absent` | public: seat → true, marked absent by the host (D4); never waited on |
 | `want` | public: seat → true, tapped 開始投票 in this discussion (D2) |
@@ -381,7 +436,8 @@ one seat behind a pass gate.
 
 | action | by | valid when | effect |
 |---|---|---|---|
-| `{type:'ready'}` | any seat | `deal`, not yet ready | mark ready; all ready → round 1 |
+| `{type:'ready', at?}` | any seat | `deal`, not yet ready; `at` (the view's `swap.n`) equals the swap count when given | mark ready; all ready → round 1 |
+| `{type:'swap', at}` | any present seat (the white card too) | `deal` / `speak` / `discuss` before the first vote, fewer than 3 swaps, `at` = `swap.n`, and the bank has a pair this game has not had | 換題 (§3.10): fresh pair, same roles, back to `deal` (everybody looks again), round 1 from the first speaker |
 | `{type:'done', at?}` | any seat | `speak`; `at` (the view's `speak.id`) equals the current step when given | next speaker / `discuss` / PK vote |
 | `{type:'start-vote', seats?, table?}` | an alive, present seat (`table: true`: any present seat carrying a whole-table tap) | `discuss`, not yet tapped (`table`: some listed seat not yet tapped) | count it (and `seats`: the other alive seats of a passed-round phone); a majority of the alive, present seats → open the vote |
 | `{type:'vote', target}` | a voter | `vote`; target ∈ candidates, ≠ self; `null` only with `abstain` | set (overwrite) the ballot; last ballot resolves |
@@ -392,6 +448,7 @@ one seat behind a pass gate.
 | host `@auto {pid}` | host | | `autoAct` for that seat |
 | host `@absent {pid}` | host | a seat, not already absent, game not over; refused if it would leave fewer than 2 alive seats at the table | D4: mark absent — the deal stops waiting on it, its speaking turn is skipped, it leaves the vote (unless it already voted) and the 開始投票 majority, a pending white-card guess is forfeited, the result stops waiting for its 睇完 |
 | host `@present {pid}` | host | an absent seat | back: waited on again from its next action; in an open vote it becomes a voter again |
+| host `@swap {at}` | host (⋯ menu, `engine.hostActions`) | as `swap` | 換題, exactly as a seat's |
 
 Anything else (wrong phase, unknown seat, an absent seat, malformed payload, `__proto__` types…) returns the state
 unchanged; nothing throws. "Any seat" for 講完喇 is deliberate: a shared phone acts as whichever seat is on screen.
@@ -408,7 +465,8 @@ that step. Views carry `deadline` + `timerLabel` (『發言』『討論』『投
 
 ### 5.4 focus / autoAct / legalActions / cue
 
-- `focus`: `deal` → unconfirmed present seats (`label: '睇詞語'`); `vote` → voters yet to vote (`step`
+- `focus`: `deal` → unconfirmed present seats (`label: '睇詞語'`; after a 換題 `step: 'deal:swap:{n}'`,
+  `label: '新題目，再睇詞語'`, so a shared phone gates every seat again); `vote` → voters yet to vote (`step`
   `vote:{round}:{kind}:{history length}`, `label` 「第 N 輪投票」 / 「第 N 輪 PK 投票」); `elim` with a pending guess → the
   white card (`step: 'guess:{seq}'`, `label: '白板估詞'`); otherwise `null` (speaking, discussion and the result are
   public: a shared phone lies in the middle for them, §4). `step` / `label` are one-phone hints (DESIGN §7.1) that
@@ -419,9 +477,13 @@ that step. Views carry `deadline` + `timerLabel` (『發言』『討論』『投
 - `autoAct`: ready / done / start-vote (an alive seat that has not tapped) / vote (abstain if allowed, else a random
   legal target) / empty guess / continue (a seat that has not tapped 睇完). `null` when the seat has nothing to do, or is absent.
 - `legalActions`: exactly the actions that change the state. The guess lists a wrong example and the right word
-  (fuzzer only; never sent to a phone).
+  (fuzzer only; never sent to a phone). `{ type: 'swap', at }` is listed for every present seat while a 換題 is open —
+  the one exception: the engine cannot see the bag outside `act`, so a bank with no unused pair left refuses it.
+- `hostActions`: `[{ label: '🔄 換題（仲可以換 N 次）', action: { type: '@swap', at } }]` while a 換題 is open, else `[]`.
 - `cue` ids are unique per step: `deal`, `speak:{round}:{round|pk}:{turn}`, `discuss:{round}`,
-  `vote:{round}:{main|pk}:{n}`, `elim:{n}:{result|guess|verdict}`, `over`. Cue text never contains a word or a role of
+  `vote:{round}:{main|pk}:{n}`, `elim:{n}:{result|guess|verdict}`, `over`; after a 換題 `deal:swap:{n}`, and the speaking
+  and discussion ids of round 1 get `:swap{n}` (`speak:1:round:0:swap1`, `discuss:1:swap1`), so the narrator reads them
+  again and a 下一步 / 講完喇 from before the swap cannot skip one. Cue text never contains a word or a role of
   a player still in the game (checked by a test).
 
 ### 5.5 View (whitelist)
@@ -429,7 +491,8 @@ that step. Views carry `deadline` + `timerLabel` (『發言』『討論』『投
 Public part, identical for every seat (**tested: `view(A)` minus `me` and `hint` deep-equals the table view**): `phase`,
 `title`, `subtitle`, `round`, `counts`, `flags` (`revealRole`, `abstain`, `blankGuess`, `guessWinner`, `tie`, `pkVoters`,
 `majority`, `win`), `seats`, `rolesInPlay` (`[{ id, count }]` for the roles dealt this game, the public counts, for
-the shell's 💡 list: no 白板 line when none was dealt), `absent` (D4: the seats marked absent, shown as 💤), `outs`, `history` (with ballots and
+the shell's 💡 list: no 白板 line when none was dealt), `absent` (D4: the seats marked absent, shown as 💤),
+`swap` (`{ n, left, open }`: 換題 so far, how many are left, whether one can be asked now — never who asked), `outs`, `history` (with ballots and
 `reason`), `deadline`/`timerLabel`, and `deal` (`total` = present seats) / `speak` / `discuss` (`{ want, need, total }`, D2)
 / `vote` / `elim` (with `seen: { who, total }`, D3) / `over` for the phase. `me` (own seat only): `id`, `alive`, `word` (`null` for
 the white card), `ready`, and — only for the white card — `blank: true`; in a vote `canVote`, `targets`, `myVote`;
@@ -450,7 +513,8 @@ card. `summary`: 「平民贏！平民詞「泳池」，臥底詞「沙灘」」
    「場上剩低 1 個平民、1 個臥底方，臥底方人數追上平民，臥底方贏。」 / 「場上淨係剩 3 個人，臥底方仲有人喺度，臥底方贏。」 /
    「平民淨係剩 2 個，臥底方仲有人喺度，臥底方贏。」 / 「平民淨係剩 1 個，臥底方贏。」 / 「平民全部出局，臥底方贏。」 /
    「白板 阿強 出局之後估中平民嘅詞語「泳池」，臥底方即刻贏。」 (or 「…，白板自己贏。」)
-2. 「詞語：平民「泳池」，臥底「沙灘」（地方）」
+2. 「詞語：平民「泳池」，臥底「沙灘」（地方）」 — the pair that was played; after a 換題 also
+   「中途換過 1 次題目，之前：平民「蘋果」、臥底「雪梨」」 (several: joined by 「；」; no undercover dealt: the civilian word only)
 3. 「平民：…」, 「臥底：…（佢一開始都唔知自己係臥底）」 (two or more: 「佢哋」), 「白板：…」
 4. the mis-votes that decided it: 「平民投走咗 2 個自己人：阿明、阿強。」; when civilians won without losing one of
    their own, 「平民一個自己人都冇投錯！」 only if no civilian ever voted for a civilian (any ballot in the history),
@@ -512,7 +576,7 @@ last `result().carry` per game id in host memory (`js/core/room.js` `carries`) a
 | `@next` semantics, `@cue-done`, host-only types | @next first finishes …; the host can push every step … |
 | focus, autoAct | focus names exactly …; autoAct gives a stalled seat … |
 | views: no seat sees more than its own secret, at every step, public part identical | no view carries anything but … ; your own word shows up only … |
-| fuzz: 9 head-counts × 140 seeds × 14 config variants; dealt counts = config; PK voters never empty; no vote at T = 2; rare branches reached | random legal play ends … |
+| fuzz: 9 head-counts × 140 seeds × 14 config variants; dealt counts = config; PK voters never empty; no vote at T = 2; rare branches reached (this census runs with 換題 left out of `legalActions`, so its seeds keep reaching the rare branches; swaps have their own fuzz) | random legal play ends … |
 | every listed legal action changes the state (all 14 variants) | every action the engine lists is accepted … |
 | determinism, JSON state, `act` returns its input | the same seed …; engine state is plain JSON …; act returns … |
 | D2: dead seats cannot end the talk; a majority of the alive seats opens the vote; host / timer force; a shared phone taps for its seats | D2: dead seats cannot open the vote … |
@@ -523,6 +587,16 @@ last `result().carry` per game id in host memory (`js/core/room.js` `carries`) a
 | one phone UI: the table screen's 講完喇 / 開始投票 (two taps on a whole-table phone through `tableSend`'s confirm, one otherwise) / 大家睇完, locked behind the table card; 睇返我個詞 by name; no 「你」 | undercover ui one phone: … (3 tests) |
 | 💡 roles: `view.rolesInPlay` lists only the roles dealt (no 白板 without a white card) | re-run #2 N2 — the 💡 role list … |
 | one phone through the real play screen: deal walk, table card, two-tap vote, gated first ballot, one-tap result, 睇返我個詞 → switch gate → 擺返中間 | undercover, one phone through the real play screen … |
+| 換題: same roles, new words never one of this game's, the old pair stays used, coin for the side; filter ran dry → any category (relaxed); nothing new / no bag / throwing bag → refused | 換題: a fresh pair for the SAME roles …; 換題: nothing new in the chosen categories … |
+| 換題: back to the deal, stale 記住喇 / 講完喇 dropped, round 1 from the same first speaker with a fresh clock, 開始投票 taps reset | 換題: everybody looks again … |
+| 換題: announced without a name, fresh cue ids (`@next` does not skip), public 💡 | 換題: announced without naming who asked … |
+| 換題: window (refused in the vote, after it, in a PK, round 2), 3 per game, one swap per `at`, garbage, `@swap` only from the host | 換題: only until the first vote opens … |
+| 換題 from ⋯: `hostActions` label / action, counting down, gone at the vote | 換題: the host swaps from ⋯ … |
+| 換題 with absent seats: not waited on, new word on their card, cannot ask, `@present` back in the walk | 換題: absent seats … |
+| 換題 one phone: focus `step: 'deal:swap:{n}'` re-gates every seat; through the real play screen: 睇返我個詞 → two taps → the whole walk again, holder first, then the speaking from the first speaker | 換題 one phone: every seat is handed the phone again …; 換題, one phone through the real play screen … |
+| 換題 secrecy: the same swap from any seat or the host leaves an identical state; table / seat views and a JSON resync show no word, no old pair; an older snapshot without the fields plays; the result names the old pair | 換題: nothing secret in any view or the snapshot … |
+| 換題 fuzz: random play that swaps — roles fixed, pairs distinct, ≤ 3, none after the first vote, views clean | 換題: random play that swaps … |
+| 換題 UI: the same small control on every card (white card too), not on a closed panel or the table screen, two taps (fallback arm, shell confirm), every phone flips with the notice and an unlocked card, 記住喇 carries `at`, 「用晒」 after 3, gone after the vote, a refusal toasts; 📖 rules | undercover ui 換題: … (2 tests); 📖 rules: 換題 is explained … |
 
 ## 7. 貼心 touches
 
@@ -530,6 +604,8 @@ last `result().carry` per game id in host memory (`js/core/room.js` `carries`) a
 - **One-tap presets with a reason** (「6 人：1 臥底 — 新手友善」, 「平民投錯 4 次先輸」); counts only under 自訂.
 - **The card locks itself** after 記住喇, and on a shared phone after every peek.
 - **「睇返我個詞」** is always one tap away (the most common complaint in this game).
+- **Don't know your word? 換題** (§3.10): two quiet taps under your own card swap the whole table to a new pair — no
+  restart, nobody named, roles kept, up to 3 times before the first vote.
 - **The white card's screen is the same size and place** as everyone else's; no role-dependent sound or animation.
 - **Fair-feeling start**: anybody can speak first, undercover and white card included; exceptions are announced toggles.
 - **Counts are announced** (「平民 5 · 臥底 1 · 白板 1」) at the top of every screen, like at a real table.
@@ -579,6 +655,10 @@ last `result().carry` per game id in host memory (`js/core/room.js` `carries`) a
 10. **Absent seats (D4).** The engine takes `{ type: '@absent', pid }` / `{ type: '@present', pid }` as HOST and publishes
    `view.absent: [pid]` (the same in every view) — the shell may show 💤 on its own seat chips from it. `engine.blocking`
    is false for absent seats; `legalActions` / `autoAct` are empty for them.
+11. **換題 from ⋯ is one tap.** `play.js` dispatches a game's `hostActions` entry at once (no arm-then-confirm, unlike
+   🗑️ 呢輪作廢). A seat's own 換題 takes two taps; the host's menu entry is already a deliberate two-step (open ⋯, pick
+   it). If hosts swap by accident, the shell could arm game entries too (an optional `confirm` text per entry).
+   Narration lines stay in `game.js` (`currentCue`): this game has no `script.js`.
 
 ## 9. Open issues / deliberate deviations
 

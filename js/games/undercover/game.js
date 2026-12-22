@@ -42,6 +42,13 @@
 //  - view.hint is per seat but built from public facts only (phase, alive, whose turn,
 //    voted or not, the announced white card) — never from a role or a word.
 //  - result.points = { pid: n } for winners only.
+//  - 換題 (player feedback: 「唔熟悉個卡牌嘅時候可以換題目，唔使重開」): `{ type: 'swap', at }` from any present seat, or
+//    the host's `@swap` (⋯ menu, engine.hostActions), from the deal until the first vote of the game opens, at most
+//    MAX_SWAPS times. A fresh pair from the bag (never one of this game's — the old pair stays used), the SAME roles
+//    (a swap leaks nothing and cannot re-roll a role), and back to `deal`: everybody looks again, then round 1 starts
+//    again from the same first speaker. Who asked is never stored. `at` = the swap count the tap was made on, so two
+//    people confirming together swap once; `ready` may carry the same `at`, so a 記住喇 made on the old word is not
+//    counted for the new one. Old pairs stay PRIVATE until `over` (they would tell a seat which side it was on).
 // ============================================================
 
 import { HOST, ACT, seatOrder, shuffle, pick, nextSeat, tally } from '../../core/engine-kit.js?v=1';
@@ -49,6 +56,8 @@ import { HOST, ACT, seatOrder, shuffle, pick, nextSeat, tally } from '../../core
 // D4 host actions (the literals, so this engine does not depend on engine-kit having them)
 const ABSENT = ACT.ABSENT ?? '@absent';
 const PRESENT = ACT.PRESENT ?? '@present';
+/** The host's 換題 from the ⋯ menu (engine.hostActions; '@' so no seat can send it). */
+const SWAP = '@swap';
 import WORDS from '../../data/undercover-words.js?v=1';   // only to list the categories; words are drawn through ctx.bag
 
 // ---------- constants ----------
@@ -60,6 +69,7 @@ const GUESS_MS = 90_000;        // the eliminated white card has this long to ty
 const MAX_NO_ELIM = 2;          // after this many rounds in a row without an elimination, force one
 const MAX_SECS = 600;
 const SIZE_CUTOFF = 7;          // size_based (3DM 565026): fewer than 7 at the start → last 2, otherwise last 3
+const MAX_SWAPS = 3;            // 換題: at most this many fresh pairs per game
 
 /** Categories in the order the bank lists them (the curator keeps adding some, so never hard-code them). */
 const CATEGORIES = [...new Set(WORDS.map((e) => e?.cat).filter((c) => typeof c === 'string' && c))];
@@ -140,6 +150,14 @@ export const rules = {
         + '呢啲靠大家自覺，App 聽唔到你講乜。',
     },
     {
+      title: '換題',
+      body: '唔識自己個詞？張詞語卡下面有「🔄 唔識呢個詞？換題」，㩒兩下就成枱換一對新詞，唔使重開（房主亦可以喺 ⋯ 選單換）。\n'
+        + '唔會講係邊個要求，大家只會見到「有人唔識個詞，換咗新題目」。\n'
+        + '換咗之後全部人都要再睇一次張牌、再㩒「記住喇」，然後由第一個講嘅人重新講過。\n'
+        + '身份唔變：臥底仍然係臥底、白板仍然係白板，淨係個詞換咗，所以換題唔可以用嚟換身份。舊嗰對詞唔會再出。\n'
+        + '每局最多換 3 次。第一次投票開始之後就唔可以再換：大家已經形容咗，換咗就白講晒。',
+    },
+    {
       title: '平票',
       body: '預設：最高票平手嘅人再講多一句（PK），然後全部人只喺佢哋之間再投一次（佢哋自己都要投，唔可以投自己）；再平票就今輪冇人出局。\n'
         + '可以改成：淨係冇份 PK 嘅人投；PK 再平票就隨機抽一個；或者平票即係冇人出局。\n'
@@ -172,7 +190,8 @@ export const rules = {
       title: '單機玩法',
       body: '一部手機傳住玩都得：派詞語時逐個接手機睇，投票亦係逐個投，每次都有交接卡。\n'
         + '發言、討論同睇結果嗰陣部手機放喺枱中間，邊個都可以㩒「講完喇」、「開始投票」（成枱一部機要㩒兩下，傾夠先開）同「大家睇完」。\n'
-        + '想再睇返自己個詞：喺枱中間㩒「🃏 睇返我個詞」，揀返自己個名（會有交接卡），睇完㩒「📱 擺返中間」。',
+        + '想再睇返自己個詞：喺枱中間㩒「🃏 睇返我個詞」，揀返自己個名（會有交接卡），睇完㩒「📱 擺返中間」。\n'
+        + '唔識個詞想換題：喺自己張詞語卡下面㩒「換題」；換咗之後部手機會再逐個交俾每個人睇新個詞。',
     },
   ],
 };
@@ -565,6 +584,44 @@ function drawPair(bag, cfg) {
   return { entry: e, relaxed };
 }
 
+/** A coin decides which side of the bank entry the civilians get; undercovers get the other. */
+function makePair(entry, rng) {
+  const civIsA = rng() < 0.5;
+  const civSide = civIsA ? 'a' : 'b';
+  return {
+    civ: civIsA ? entry.a : entry.b,
+    und: civIsA ? entry.b : entry.a,
+    // Optional bank field entry.alias = { a: [..], b: [..] }: other ways to write the word, also a correct guess.
+    accept: [civIsA ? entry.a : entry.b, ...(Array.isArray(entry.alias?.[civSide]) ? entry.alias[civSide].filter((w) => typeof w === 'string') : [])],
+    cat: entry.cat ?? null,
+    level: entry.level ?? null,
+  };
+}
+
+/** The same two words in either order (as the bag keys a pair), so a swap never brings back one of this game's pairs. */
+const pairKey = (a, b) => [normaliseWord(a), normaliseWord(b)].sort().join('|');
+
+/** One draw that never throws (bag.draw throws while the bank is not loaded). */
+function safeDraw(bag, filter) {
+  try {
+    return bag?.draw?.(BANK, filter) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 換題: a fresh pair, none of this game's (`usedKeys`). The host's word filter first; if it has nothing new left,
+ * any category (`relaxed`, like setup). null when the bank has nothing new at all — the swap is then refused.
+ */
+function drawFresh(bag, cfg, usedKeys) {
+  const fresh = (e) => validPair(e) && !usedKeys.includes(pairKey(e.a, e.b));
+  let e = safeDraw(bag, (x) => matches(cfg.words, x) && fresh(x));
+  if (e && fresh(e)) return { entry: e, relaxed: false };
+  e = safeDraw(bag, fresh);
+  return e && fresh(e) ? { entry: e, relaxed: true } : null;
+}
+
 // ---------- helpers on state ----------
 
 const nameOf = (s, pid) => s.names[pid] ?? String(pid);
@@ -619,8 +676,27 @@ function setTimer(s, ctx, sec, label) {
   }
 }
 
+/** How many times the pair was swapped this game (0 for a snapshot from before 換題 existed). */
+const swapsOf = (s) => (Number.isInteger(s.swaps) ? s.swaps : 0);
+/** After a swap round 1 is spoken again: its step and cue ids get the swap number, so none of them comes back. */
+const swapTag = (s) => (swapsOf(s) ? `:swap${swapsOf(s)}` : '');
+
 /** Unique per speaking step; doubles as the narration cue id. */
-const speakId = (s) => `speak:${s.round}:${s.speakKind}:${s.turn}`;
+const speakId = (s) => `speak:${s.round}:${s.speakKind}:${s.turn}${swapTag(s)}`;
+
+/**
+ * 換題 is open from the deal until the first vote of the game opens (after that the clues would be thrown away),
+ * at most MAX_SWAPS times. Public: the same for every seat.
+ */
+/**
+ * Seats that have not looked at the new word after a 換題 although round 1 is already on (the host skipped the deal, or
+ * the seat was marked absent through it). Private per seat (`me.newWord`) and used for the one-phone gate; the table
+ * never learns who.
+ */
+const unseenSeats = (s) => (swapsOf(s) && (s.phase === 'speak' || s.phase === 'discuss') && s.history.length === 0
+  ? presentSeats(s).filter((p) => !s.ready[p]) : []);
+const canSwap = (s) => (s.phase === 'deal' || s.phase === 'speak' || s.phase === 'discuss')
+  && s.history.length === 0 && swapsOf(s) < MAX_SWAPS;
 
 /** Views must not alias engine state. */
 const dup = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
@@ -839,6 +915,39 @@ function settleGuess(s, ctx, word, timeout) {
   finishElim(s, ctx, e);
 }
 
+/**
+ * 換題 (a seat's `swap` or the host's `@swap`): a fresh pair for the same roles, and the deal again. `at` must be the
+ * swap count the tap was made on (two people confirming together swap once). Refused — state unchanged — outside the
+ * window, past the limit, or when the bank has no pair this game has not used. Nobody is recorded as having asked.
+ */
+function swapPair(s, ctx, at) {
+  if (!canSwap(s) || at !== swapsOf(s)) return s;
+  const old = { civ: s.pair.civ, und: s.pair.und, cat: s.pair.cat ?? null };
+  const used = [old, ...(Array.isArray(s.swapped) ? s.swapped : [])].map((p) => pairKey(p.civ, p.und));
+  const got = drawFresh(ctx?.bag, s.cfg, used);
+  if (!got) return s;
+  s.pair = makePair(got.entry, ctx?.rng ?? (() => 0));
+  if (got.relaxed) s.relaxed = true;
+  for (const p of s.seats) {
+    s.words[p] = s.roles[p] === 'civilian' ? s.pair.civ : s.roles[p] === 'undercover' ? s.pair.und : null;
+  }
+  s.swapped = [...(Array.isArray(s.swapped) ? s.swapped : []), old];
+  s.swaps = swapsOf(s) + 1;
+  // everybody looks at the new word; then round 1 starts again from the same first speaker (startRound)
+  s.phase = 'deal';
+  s.ready = {};
+  s.want = {};
+  s.speakKind = 'round';
+  s.firstSeat = null;
+  s.roundOrder = [];
+  s.order = [];
+  s.turn = 0;
+  s.skipped = [];
+  s.deadline = null;
+  s.timerLabel = null;
+  return s;
+}
+
 // ---------- narration & explanations ----------
 
 function countsText(c) {
@@ -913,11 +1022,10 @@ function elimCue(s) {
 function currentCue(s) {
   switch (s.phase) {
     case 'deal':
-      return {
-        id: 'deal',
-        text: `準備開始。今局有 ${countsText(s.counts0)}。逐個睇自己個詞，記住就㩒「記住喇」。`,
-        minMs: 3000,
-      };
+      // 換題: announced without naming who asked; a new id per swap, so the narrator reads it every time
+      return swapsOf(s)
+        ? { id: `deal:swap:${swapsOf(s)}`, text: '有人唔識個詞，換咗新題目。逐個再睇一次自己個詞，記住就㩒「記住喇」，然後由第一個人重新講過。', minMs: 3000 }
+        : { id: 'deal', text: `準備開始。今局有 ${countsText(s.counts0)}。逐個睇自己個詞，記住就㩒「記住喇」。`, minMs: 3000 };
     case 'speak': {
       const who = nameOf(s, s.order[s.turn]);
       const id = speakId(s);
@@ -932,7 +1040,7 @@ function currentCue(s) {
     }
     case 'discuss':
       return {
-        id: `discuss:${s.round}`,
+        id: `discuss:${s.round}${swapTag(s)}`,
         text: `大家都講完喇。自由討論一下，邊個最似臥底？${s.cfg.discussSec ? `限時 ${s.cfg.discussSec} 秒。` : ''}`,
         minMs: 2500,
       };
@@ -957,19 +1065,24 @@ function hintFor(s, pid) {
   if (seat && isAbsent(s, pid) && s.phase !== 'over') return '房主當咗你唔喺度；返咗嚟就叫房主加返你。';
   switch (s.phase) {
     case 'deal':
-      if (!seat) return '大家逐個睇緊自己個詞。';
-      return s.ready[pid] ? '等其他人睇完。唔記得個詞，可以㩒 🔓 再睇。' : '㩒住張卡睇你個詞，記住咗就㩒「記住喇」。';
+      if (!seat) return swapsOf(s) ? '換咗新題目，大家逐個再睇一次自己個詞。' : '大家逐個睇緊自己個詞。';
+      if (s.ready[pid]) return '等其他人睇完。唔記得個詞，可以㩒 🔓 再睇。';
+      return swapsOf(s)
+        ? '換咗新題目！㩒住張卡再睇一次，記住就㩒「記住喇」。'
+        : '㩒住張卡睇你個詞，記住咗就㩒「記住喇」。唔識個詞？卡下面可以換題。';
     case 'speak': {
       if (seat && s.order[s.turn] === pid) {
         return s.speakKind === 'pk'
           ? '輪到你：再講一句形容你個詞，話俾大家知你唔係臥底，講完㩒「講完喇」。'
           : '輪到你：講一句形容你個詞，唔可以講出個詞或者入面嘅字，講完㩒「講完喇」。';
       }
+      if (seat && unseenSeats(s).includes(pid)) return '換咗新題目，你仲未睇過新詞！㩒 🃏 睇返我個詞，記住就㩒「記住喇」。';
       if (!seat) return '大家輪流講緊，一人一句。';
       if (!alive) return '你出咗局，靜靜聽就得，唔好爆料。';
       return s.speakKind === 'pk' ? '平票嘅人再講多一句，聽清楚先投。' : '聽佢點講，諗下佢個詞同你嘅係咪一樣。';
     }
     case 'discuss':
+      if (seat && unseenSeats(s).includes(pid)) return '換咗新題目，你仲未睇過新詞！㩒 🃏 睇返我個詞，記住就㩒「記住喇」。';
       if (seat && !alive) return '你出咗局，聽就得，唔好爆料。';
       if (seat && s.want?.[pid]) return '你想開始投票，等過半數人都㩒。';
       return '自由傾：邊個最可疑？傾夠就㩒「開始投票」。';
@@ -1034,6 +1147,7 @@ function meView(s, pid) {
     ready: !!s.ready[pid],
   };
   if (isBlank(s, pid)) m.blank = true;            // the white card knows what it is
+  if (unseenSeats(s).includes(pid)) m.newWord = true;   // 換題 landed while this seat was not there to look (private)
   if (s.phase === 'vote') {
     m.canVote = s.voters.includes(pid);
     m.targets = m.canVote ? targetsFor(s, pid) : [];
@@ -1086,6 +1200,8 @@ function view(s, pid) {
     // the deck of THIS game for the shell's 💡 role list (no 白板 line when none was dealt; counts are public)
     rolesInPlay: rolesInPlay(s.counts0),
     absent: s.seats.filter((id) => isAbsent(s, id)),        // public (D4): shown as 💤, never waited on
+    // 換題 (public, never who asked): how many swaps so far, how many are left, and whether one can be asked now
+    swap: { n: swapsOf(s), left: Math.max(0, MAX_SWAPS - swapsOf(s)), open: canSwap(s) },
     outs: s.outs.map((o) => ({ pid: o.pid, round: o.round, role: disclose(s, o.role) })),
     history: s.history.map((h) => ({
       seq: h.seq, round: h.round, voteKind: h.voteKind, outcome: h.outcome, out: h.out, reason: h.reason ?? null,
@@ -1175,7 +1291,14 @@ function result(s) {
   const wordsLine = unds.length
     ? `平民「${s.pair.civ}」，臥底「${s.pair.und}」${s.pair.cat ? `（${s.pair.cat}）` : ''}`
     : `平民「${s.pair.civ}」${s.pair.cat ? `（${s.pair.cat}）` : ''}，今局冇臥底`;
-  const lines = [reasonText(s), `詞語：${wordsLine}`, `平民：${names(s, civs)}`];
+  const lines = [reasonText(s), `詞語：${wordsLine}`];
+  // 換題: the pairs swapped out, only now (mid-game they would tell a seat which side it was on)
+  const swapped = Array.isArray(s.swapped) ? s.swapped : [];
+  if (swapped.length) {
+    const was = swapped.map((p) => (unds.length ? `平民「${p.civ}」、臥底「${p.und}」` : `平民「${p.civ}」`)).join('；');
+    lines.push(`中途換過 ${swapped.length} 次題目，之前：${was}`);
+  }
+  lines.push(`平民：${names(s, civs)}`);
   if (unds.length) lines.push(`臥底：${names(s, unds)}（${unds.length > 1 ? '佢哋' : '佢'}一開始都唔知自己係臥底）`);
   if (blanks.length) lines.push(`白板：${names(s, blanks)}`);
   // Mis-votes are what decides this game: say how many civilians the table threw out.
@@ -1218,8 +1341,16 @@ function hostAct(s, a, ctx) {
     }
     case ABSENT: return markAbsent(s, a.pid, ctx);
     case PRESENT: return markPresent(s, a.pid);
+    case SWAP: return swapPair(s, ctx, a.at);
     default: return s;
   }
+}
+
+/** The host phone's own buttons (⋯ menu, dispatched as @host): 🔄 換題 while a swap can be asked for. */
+function hostActions(s) {
+  if (!canSwap(s)) return [];
+  const left = MAX_SWAPS - swapsOf(s);
+  return [{ label: `🔄 換題（仲可以換 ${left} 次）`, action: { type: SWAP, at: swapsOf(s) } }];
 }
 
 /**
@@ -1272,7 +1403,8 @@ function markPresent(s, pid) {
 function skipStep(s, ctx) {
   switch (s.phase) {
     case 'deal':
-      for (const p of s.seats) s.ready[p] = true;
+      // after a 換題 a seat that never looked stays "not ready": it is told its word changed (`me.newWord`)
+      if (!swapsOf(s)) for (const p of s.seats) s.ready[p] = true;
       startRound(s, ctx);
       break;
     case 'speak': endTurn(s, ctx); break;
@@ -1332,16 +1464,7 @@ export const engine = {
     const cfg = fit(cfgIn, n);
 
     const { entry, relaxed } = drawPair(bag, cfg);
-    const civIsA = rng() < 0.5;
-    const civSide = civIsA ? 'a' : 'b';
-    const pair = {
-      civ: civIsA ? entry.a : entry.b,
-      und: civIsA ? entry.b : entry.a,
-      // Optional bank field entry.alias = { a: [..], b: [..] }: other ways to write the word, also a correct guess.
-      accept: [civIsA ? entry.a : entry.b, ...(Array.isArray(entry.alias?.[civSide]) ? entry.alias[civSide].filter((w) => typeof w === 'string') : [])],
-      cat: entry.cat ?? null,
-      level: entry.level ?? null,
-    };
+    const pair = makePair(entry, rng);
 
     const roles = dealRoles(rng, seats, cfg, carry);
     const words = {};
@@ -1364,6 +1487,8 @@ export const engine = {
       words,                                    // PRIVATE
       pair,                                     // PRIVATE until phase 'over'
       relaxed,
+      swaps: 0,                                 // 換題 so far (public)
+      swapped: [],                              // PRIVATE until 'over': the pairs swapped out, { civ, und, cat }
       counts0,
       alive: seats.slice(),
       absent: {},                               // pid → true: the host marked the seat absent (public, D4)
@@ -1402,7 +1527,13 @@ export const engine = {
 
     switch (a.type) {
       case 'ready': {
-        if (s.phase !== 'deal' || s.ready[pid]) return s;
+        // `at` (optional): the swap count the 記住喇 was made on — one made on the old word is not one for the new word
+        if (s.ready[pid] || (a.at !== undefined && a.at !== swapsOf(s))) return s;
+        // a late 記住喇 after a 換題 (round 1 already running): the seat has now looked, nothing else moves
+        if (s.phase !== 'deal') {
+          if (unseenSeats(s).includes(pid)) s.ready[pid] = true;
+          return s;
+        }
         s.ready[pid] = true;
         if (presentSeats(s).every((p) => s.ready[p])) startRound(s, ctx);
         return s;
@@ -1444,6 +1575,10 @@ export const engine = {
         settleGuess(s, ctx, a.word.trim().slice(0, 40), false);
         return s;
       }
+      case 'swap':
+        // 換題 from a seat's own word card (two taps in the UI); any present seat, the white card too — its screen
+        // shows the same control, so a missing one would be a tell
+        return swapPair(s, ctx, a.at);
       case 'continue': {
         // D3: 睇完 — counts this seat (and a passed-round phone's other seats); all present seats → move on.
         // A whole-table tap (`table: true`) counts every listed seat, even when the carrier's own was already in
@@ -1472,7 +1607,15 @@ export const engine = {
       // `step` makes a new step for the same seat gate again (#2) — e.g. the last voter is the white card who guesses
       case 'deal': {
         const pids = presentSeats(s).filter((p) => !s.ready[p]);
-        return pids.length ? { pids, label: '睇詞語' } : null;
+        if (!pids.length) return null;
+        // after a 換題 every seat is handed the phone again, the one on screen too (a new `step`, §7.1 #2)
+        return swapsOf(s) ? { pids, step: `deal:swap:${swapsOf(s)}`, label: '新題目，再睇詞語' } : { pids, label: '睇詞語' };
+      }
+      case 'speak':
+      case 'discuss': {
+        // a seat that missed the re-deal after a 換題 gets its private look now (never when nobody missed it)
+        const pids = unseenSeats(s);
+        return pids.length ? { pids, step: `deal:swap:${swapsOf(s)}`, label: '新題目，再睇詞語' } : null;
       }
       case 'vote': {
         const pids = s.voters.filter((p) => !(p in s.ballots));
@@ -1504,17 +1647,22 @@ export const engine = {
 
   autoAct,
 
+  hostActions,
+
   legalActions(s, pid) {
     if (!isSeat(s, pid) || isAbsent(s, pid)) return [];
     const out = [];
+    if (canSwap(s)) out.push({ type: 'swap', at: swapsOf(s) });     // 換題 (deal / speak / discuss of round 1)
     switch (s.phase) {
       case 'deal':
         if (!s.ready[pid]) out.push({ type: 'ready' });
         break;
       case 'speak':
+        if (unseenSeats(s).includes(pid)) out.push({ type: 'ready' });
         if (s.order[s.turn] === pid) out.push({ type: 'done', at: speakId(s) });
         break;
       case 'discuss':
+        if (unseenSeats(s).includes(pid)) out.push({ type: 'ready' });
         if (isAlive(s, pid) && !s.want?.[pid]) out.push({ type: 'start-vote' });
         break;
       case 'vote':
