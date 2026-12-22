@@ -46,6 +46,7 @@
   font-size: 1.375rem; font-weight: 800; line-height: 1.35; overflow-wrap: anywhere;
 }
 .ta-face-note { font-size: .8125rem; color: var(--text-dim); }
+.ta-face-tip { font-size: .8125rem; color: var(--text); line-height: 1.5; }
 
 /* ---------- drawing ---------- */
 

@@ -97,6 +97,7 @@ test('true-artist: the topic bank (stub or full) has the agreed shape: 8 distinc
     assert.equal(e.clues.length, 8, `${e.w}: 8 clues`);
     assert.equal(new Set(e.clues).size, 8, `${e.w}: clues distinct`);
     for (const c of e.clues) assert.ok(typeof c === 'string' && c.trim() && !c.includes(e.w), `${e.w}: clue 「${c}」`);
+    for (const c of e.clues) assert.ok(!c.includes(e.cat) && !e.cat.includes(c), `${e.w}: clue 「${c}」 repeats the category 「${e.cat}」`);
   }
 });
 
@@ -595,7 +596,8 @@ test('true-artist: one phone — paper only, a private walk for the cards, the �
   assert.equal(phase(sim), 'explain');
   // explain and guess: the 估嘅人 holds the phone face up
   f = sim.focus();
-  assert.deepEqual(f, { pids: [G0(sim)], open: true, label: '講一句' });
+  assert.deepEqual(f, { pids: [G0(sim)], open: true, label: `${sim.players.find((x) => x.id === R(sim).speaker).name} 講緊` });
+  assert.notEqual(R(sim).speaker, G0(sim), 'the label names the speaker, never the 估嘅人 who only holds the phone');
   // one phone: the speaker is never the one the table waits on (the 估嘅人 holds the phone)
   assert.equal(engine.blocking(sim.state, R(sim).speaker), false);
   explainOut(sim);
@@ -1186,6 +1188,41 @@ test('true-artist: UI wiring — 睇好喇, the board (cell ink, 清除 as undos
     assert.ok(!root.visibleText().includes('（你）'));
     button(root, '大家睇完').click();
     assert.deepEqual(tableSent.pop(), [{ type: 'next' }, undefined]);
+  } finally {
+    for (const ui of mounted) ui.destroy();
+    dom.restore();
+  }
+});
+
+test('true-artist: the closed card looks the same for the real painter and a fake (deal, draw, paper and phone)', async () => {
+  const dom = installDom();
+  const mounted = [];
+  try {
+    const { mount } = await import('../js/games/true-artist/ui.js');
+    for (const over of [{}, { drawMode: 'paper' }]) {
+      const sim = mk(5, 4, over);
+      const fakeId = fakesOf(sim)[0];
+      const seat = (pid) => {
+        const root = new dom.FakeNode('div');
+        const fc = fakeComponents(dom.FakeNode);
+        // a CLOSED cover: the front (the card's words) is not on screen, only what is around it
+        const Cover = (props) => { const el = new dom.FakeNode('div'); return { el, update() {}, close() {}, destroy() { el.remove(); } }; };
+        const ui = mount(root, { me: pid, players: sim.players, isHost: false, send() {}, ink() {}, tableSend() {}, sfx() {}, toast() {},
+          now: () => sim.now, components: { ...fc.components, Cover }, meta, config: sim.config, shared: false, mySeats: [pid] });
+        mounted.push(ui);
+        return { root, show: () => ui.update(sim.view(pid), { focus: sim.focus(), paused: false, ink: { epoch: sim.state.inkEpoch, strokes: [] } }) };
+      };
+      const real = seat(R(sim).real);
+      const fake = seat(fakeId);
+      for (const step of ['deal', 'draw']) {
+        assert.equal(phase(sim), step);
+        real.show(); fake.show();
+        assert.ok(real.root.textContent.length > 0);
+        assert.equal(real.root.textContent, fake.root.textContent, `${step}: closed card leaks the role`);
+        for (const w of ['照住題目畫', '靠呢條線索', '扮真畫家']) assert.ok(!real.root.textContent.includes(w), w);
+        if (step === 'deal') dealOut(sim);
+      }
+    }
   } finally {
     for (const ui of mounted) ui.destroy();
     dom.restore();

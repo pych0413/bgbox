@@ -140,7 +140,7 @@ Phone mode leaves a keepsake: one picture per round — the grid of everybody's 
 - **draw:** no focus — the phone lies in the middle with the clock; anybody taps 「全部畫好 ✓」 (a table tap,
   `api.tableSend({ type: 'done' }, { confirm: '全部畫好？' })`: it ends the drawing, so it takes a second tap). A painter who
   forgot their clue picks their own name (#9) and peeks behind the private gate.
-- **explain / guess:** an `open` focus on the 估嘅人 (「輪到 阿明 · 講一句」 / 「揀真畫家」): the 估嘅人 holds the phone face up and
+- **explain / guess:** an `open` focus on the 估嘅人 (「阿明 揸機 · 小美 講緊」 / 「揀真畫家」): the 估嘅人 holds the phone face up and
   runs the turns (「✅ 講完 · 下一位」, name rows) and picks on it. The 估嘅人's own card is not drawn on this public screen.
 - **result:** no focus — the phone goes to the middle; 「大家睇完 ✓ · 下一輪（一下就得）」 is one table tap (`seats` includes the
   估嘅人, so it counts for them).
@@ -200,7 +200,7 @@ closed for everyone, the board stops taking new strokes and toasts 「你嘅畫�
 ### `focus`
 
 `deal`: `{ pids: [present seats of the round that have not looked], label: '睇卡' }` · `draw`: phone `{ pids: [painters still
-drawing], label: '畫畫' }`, paper `null` · `explain` / `guess`: `{ pids: [估嘅人], open: true, label: '講一句' | '揀真畫家' }` ·
+drawing], label: '畫畫' }`, paper `null` · `explain` / `guess`: `{ pids: [估嘅人], open: true, label: '「{講嘅人} 講緊」 | 「大家自己講緊」 | 「叫緊人講」' | '揀真畫家' }` ·
 `result`: one phone `null`, else `{ pids: [估嘅人], open: true, label: '揭曉' }` · a 💤 估嘅人 is never called.
 
 ### `blocking(state, pid)`

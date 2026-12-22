@@ -1829,6 +1829,8 @@ test('§7.1 re-run logic: openStepChip (#6), tableConfirmText (#2), hintRoles (#
   assert.equal(openStepChip('小美', '發言'), '📱 枱中間 — 小美 講緊');
   assert.equal(openStepChip('小美', '遺言'), '📱 枱中間 — 小美 講緊');
   assert.equal(openStepChip('大熊', '揀隊員'), '📱 枱中間 — 大熊 揀緊');
+  assert.equal(openStepChip('阿明', '揀真畫家'), '📱 枱中間 — 阿明 揀緊');
+  assert.equal(openStepChip('阿明', '小美 講緊'), '📱 枱中間 — 阿明 揸機 · 小美 講緊');
   assert.equal(openStepChip('阿珍', ''), '📱 枱中間 — 輪到 阿珍');
   assert.equal(openStepChip('阿珍'), '📱 枱中間 — 輪到 阿珍');
   assert.equal(tableConfirmText('再㩒一次：開始投票？'), '開始投票？', 'the arm adds 「再㩒一次：」 itself');

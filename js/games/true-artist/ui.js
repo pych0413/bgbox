@@ -116,7 +116,8 @@ export function mount(root, api) {
     const roleEl = h('div', { class: 'ta-face-role' });
     const mainEl = h('div', { class: 'ta-face-main' });
     const noteEl = h('div', { class: 'ta-face-note' });
-    const front = h('div', { class: 'ta-face' }, roleEl, mainEl, noteEl);
+    const tipEl = h('div', { class: 'ta-face-tip' });   // what to do, by role: only ever inside the revealed card
+    const front = h('div', { class: 'ta-face' }, roleEl, mainEl, noteEl, tipEl);
     const props = { front, backArt: '🃏', backLabel, lockMode: 'none', locked: false };
     const cover = Cover(props);
     return {
@@ -126,6 +127,7 @@ export function mount(root, api) {
         roleEl.textContent = f.role;
         mainEl.textContent = f.main;
         noteEl.textContent = f.note;
+        tipEl.textContent = S.cardTip(mine);
         cover.update(props);
       },
       destroy: () => cover.destroy(),
@@ -291,7 +293,7 @@ export function mount(root, api) {
         const d = v.deal ?? { done: 0, total: 0, mine: false };
         if (card) {
           card.set(v.mine);
-          tip.textContent = S.cardTip(v.mine);
+          tip.textContent = '㩒住上面張卡睇你嘅身份，睇完㩒「睇好喇」。';   // the same for every seat: role advice is inside the card
         } else tip.textContent = v.passPhone ? '部手機逐個傳：㩒住張卡睇，睇完㩒「睇好喇」交俾下一位。' : '大家睇緊自己張卡。';
         if (readyBtn) {
           readyBtn.hidden = d.mine;
@@ -510,7 +512,7 @@ export function mount(root, api) {
           nextBtn.disabled = guard.busy && sentTurn === v.turn?.no;
         }
         noteEl.textContent = role === 'guesser'
-          ? { system: '電話隨機派人，次序同邊個係真畫家冇關。聽夠就可以揀。', judge: '㩒名叫人講，次序由你話事。聽夠就可以揀。',
+          ? { system: '系統隨機排次序，同邊個係真畫家冇關。聽夠就可以揀。', judge: '㩒名叫人講，次序由你話事。聽夠就可以揀。',
             free: '大家自己傾邊個先講，講完㩒佢個名。' }[mode]
           : '用一句講吓自己畫咗乜（唔好直接講題目！）。';
         card?.set(v.mine);

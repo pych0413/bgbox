@@ -475,7 +475,8 @@ export function mountPlay(sh) {
 
   /** The public card's words: 「輪到 小美 · 畫一筆」 · 「大家一齊睇 · 小美 㩒一下開始」. */
   const publicText = (name, label) => ({
-    title: `輪到 ${name}${label ? ` · ${label}` : ''}`,
+    // a label that already says what is happening (「小美 講緊」): the one holding the phone only runs it
+    title: /緊$/.test(label ?? '') ? `${name} 揸機 · ${label}` : `輪到 ${name}${label ? ` · ${label}` : ''}`,
     subtitle: `大家一齊睇 · ${name} 㩒一下開始`,
     button: `▶ ${name} 開始`,
   });

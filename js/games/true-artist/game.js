@@ -853,7 +853,9 @@ function focus(state) {
   switch (s.phase) {
     case 'deal': return { pids: lookers(s).filter((p) => !r.acks.includes(p)), label: '睇卡' };
     case 'draw': return s.cfg.drawMode === 'phone' ? { pids: drawingNow(s), label: '畫畫' } : null;
-    case 'explain': return guesserStep('講一句');
+    case 'explain':
+      // the 估嘅人 only holds the phone and runs the order: the label names who is really speaking (gate + seat chip, §7.1)
+      return guesserStep(r.speaker ? `${nameOf(s, r.speaker)} 講緊` : s.cfg.speakOrder === 'free' ? '大家自己講緊' : '叫緊人講');
     case 'guess': return guesserStep('揀真畫家');
     case 'result': return pass ? null : guesserStep('揭曉');
     default: return null;

@@ -138,7 +138,7 @@ export function mountResults(sh) {
       ...sections.map((s, i) => (s.title === null
         ? list(s.lines)
         : el('details', { class: 'results-sec', open: open[i] },
-          el('summary', {}, el('span', { text: s.title }), el('small', { text: `${s.lines.length}` })),
+          el('summary', {}, el('span', { text: s.title }), el('small', { text: `${s.lines.length} 行` })),
           list(s.lines)))));
   }
 

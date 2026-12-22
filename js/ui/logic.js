@@ -229,7 +229,9 @@ export function gateSubtitle({ label = '', done = 0, total = 0 } = {}) {
 export function openStepChip(name, label = '') {
   const l = typeof label === 'string' ? label : '';
   const who = String(name ?? '?');
-  const verb = /畫/.test(l) ? '畫緊' : /講|發言|遺言|解釋|描述/.test(l) ? '講緊' : /揀/.test(l) ? '揀緊' : /估/.test(l) ? '估緊' : '';
+  // a label that already says what is going on (「小美 講緊」): the holder only runs the step, so say so
+  if (/緊$/.test(l)) return `📱 枱中間 — ${who} 揸機 · ${l}`;
+  const verb = /揀/.test(l) ? '揀緊' : /畫/.test(l) ? '畫緊' : /講|發言|遺言|解釋|描述/.test(l) ? '講緊' : /估/.test(l) ? '估緊' : '';
   return verb ? `📱 枱中間 — ${who} ${verb}` : `📱 枱中間 — 輪到 ${who}`;
 }
 
