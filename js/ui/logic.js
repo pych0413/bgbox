@@ -378,7 +378,8 @@ export function savedGroupNames(group) {
  * so the lobby tells the host to arrange the seats first. A game may say so itself with
  * `meta.turnOrder: true | false`; the list covers the games that do not (yet).
  */
-export const TURN_ORDER_GAMES = Object.freeze(['undercover', 'spyfall', '9upper', 'avalon', 'werewolf', 'fake-artist', 'draw-guess']);
+export const TURN_ORDER_GAMES = Object.freeze(['undercover', 'spyfall', '9upper', 'avalon', 'werewolf', 'fake-artist', 'draw-guess',
+  'true-artist']);
 export function turnOrderMatters(id, meta) {
   if (typeof meta?.turnOrder === 'boolean') return meta.turnOrder;
   return TURN_ORDER_GAMES.includes(id);

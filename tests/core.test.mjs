@@ -297,6 +297,7 @@ test('bag: real banks use the §15.5 ids, files and keys', async () => {
     spyfall: { file: 'spyfall-locations.js', key: (e) => e.name, field: 'name' },
     draw: { file: 'draw-words.js', key: (e) => e.w, field: 'w' },
     '9upper': { file: '9upper-terms.js', key: (e) => e.term, field: 'term' },
+    'true-artist': { file: 'true-artist-topics.js', key: (e) => e.w, field: 'w' },
   };
   for (const [id, s] of Object.entries(spec)) {
     if (!existsSync(join(dataDir, s.file))) continue;    // content ships in a later task
@@ -1900,9 +1901,9 @@ test('app: a rejected hello surfaces the reason and join() throws', async () => 
 // registry, util
 // ============================================================
 
-test('registry: lists all ten games with inline meta; load() is lazy', async () => {
+test('registry: lists every game with inline meta; load() is lazy', async () => {
   assert.deepEqual(GAMES.map((g) => g.id), ['cheese-thief', 'onuw', 'werewolf', 'avalon', 'undercover', 'spyfall',
-    'fake-artist', 'draw-guess', '9upper', 'custom']);
+    'fake-artist', 'draw-guess', '9upper', 'true-artist', 'custom']);
   for (const g of GAMES) {
     const m = g.meta;
     assert.ok(m.name && m.emoji && m.blurb, `${g.id}: name/emoji/blurb`);

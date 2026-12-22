@@ -57,7 +57,7 @@ const NAME_KEY = 'ct:name';              // v1 key; per identity (app.prefs) so 
 const ACCENTS = {
   'cheese-thief': '#f5c518', onuw: '#8b7bff', werewolf: '#e4573d', avalon: '#4aa3ff',
   undercover: '#4ec97a', spyfall: '#2dd4bf', 'fake-artist': '#f472b6', 'draw-guess': '#fb923c',
-  '9upper': '#c084fc', custom: '#2dd4bf',
+  '9upper': '#c084fc', 'true-artist': '#38bdf8', custom: '#2dd4bf',
 };
 
 const { sfx, setMuted, primeAudio } = sfxMod;
