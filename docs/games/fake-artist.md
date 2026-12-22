@@ -18,7 +18,7 @@
 |---|---|---|---|---|
 | 1 | First QM: players pick (random/volunteer); next QM = the player to the left | §2 Dealing | `qmPtr` random, +1 each round; carried across games | OK (+ carry) |
 | 2 | QM announces the theme to everybody, the fake included; picks a title; never draws, votes or guesses; knows the fake | §3.1–3.2 | `theme` public, `mine.fake` QM only, QM not in `artists` | OK |
-| 3 | Deal: one X among the artists, random; the QM never gets it | §2 Dealing | `pickFake` uniform over `artists` | OK |
+| 3 | Deal: one X among the artists, random; the QM never gets it | §2 Dealing | `pickFakes` uniform over `artists` | OK |
 | 4 | Each artist a distinct pen; a stroke's colour identifies its author | §3.4 Pens | was: deepened lobby colours (two yellows ΔE 3 apart) | **FIX** → 12 distinct `PENS`, `view.pens` |
 | 5 | QM picks who draws first (official); then clockwise | §3.3 | `first: 'qm'` default; `auto`/`random` offered; app QM random | OK |
 | 6 | One continuous stroke per turn, two laps, same order; pen up = turn over | §3.4 | `turnOrder` × `laps`; Canvas `oneStroke` + `minStrokeLen`; `stroke` sent after `onStrokeEnd` (§15.10) | OK |
@@ -33,6 +33,7 @@
 | 15 | Missing ballot → abstain, flagged; a stalled guess → wrong, host override | §5.2, §5.5 | `@next`/autoAct | OK |
 | 16 | Title never reaches the fake / a shared screen / TTS before the guess is locked | §3.6 | judge-only `guess.word`; swap tests; UI fake-DOM test | OK |
 | 17 | Validation wording vs the research (5 = official minimum; 9+ hard to catch) | §2 Validation | said QM + 4 artists was below the minimum; advised 1 lap at 9+ | **FIX** |
+| 18 | Large groups (house rule): two fakes who do not know each other; exposed = among the two most voted, ties exposed; they guess at the same time; the sample scoring | §3.10 | `fakes` 1–3 (`maxFakes`), `cutVotes`, `finishRound` | NEW — one vote per artist, not two (open question) |
 
 **Words (re-run N3):** 局 is a round, 圈 is a lap of strokes; 輪 appears only in 輪到 / 輪流.
 
@@ -71,6 +72,7 @@ guess, spoken aloud.
 |---|---|---|---|---|
 | `draw` | 畫法 | select `phone` / `paper` | `phone` | |
 | `qm` | 出題方式 | select `app` / `player` | `app` | `player` only offered (and valid) from 4 players: 3 artists + the QM |
+| `fakes` | 假畫家人數 | select 1–3 | 1 | the house rule for big groups (§3.10). Offered only up to `maxFakes(artists)` = `max(1, min(3, ⌊(artists − 2) / 2⌋))`, so the real artists stay at least fakes + 2: 2 fakes from 6 artists, 3 from 8 (with a human QM the QM does not count; with the app as QM every seat draws). One fake is always allowed. A value the table has outgrown stays listed as 「3 個（人數唔夠）」 and `validate` refuses it. The fakes do not know each other. Every preset sets 1. Shown in the summary only when it is not 1: 「2 個假畫家（佢哋唔知對方係邊個）」 |
 | `laps` | 畫幾圈 | int 1–3 | 2 | official: 2 laps = 2 × artists strokes |
 | `tieRule` | 平票點算 | select | `must-guess` | `must-guess` current official print (the fake in the top = caught, so it must guess); `escape` v1 booklet (any tie at the top = not caught); `revote` house rule (§3.5). The ONUW-style reveal-everybody rule gives the same outcome as `must-guess` and is not a separate option |
 | `guess` | 估題目方式 | select `spoken` / `typed` | `spoken` | typing is opt-in (BACKLOG #22); spoken needs no typing at all |
@@ -80,7 +82,7 @@ guess, spoken aloud.
 | `rounds` | 打幾多局 | int 0–20 | 0 | shown for `rounds` and for `none`; 0 = one round per player (N rounds) |
 | `first` | 邊個先畫 | select `qm` / `auto` / `random` | `qm` | shown only with a QM. `qm` = the QM taps who starts (**the official rule, the default**), `auto` = left of the QM (house rule: no tell), `random`. With the app as QM there is nobody to choose: the first drawer is random over all artists |
 | `turnSecs` | 每筆限時（秒） | seconds 0–60 | 0 | 0 = no clock; a timed-out stroke is **given up** (the slot is used, no second chance) |
-| `antiStreak` | 上一局嘅假畫家呢局唔做 | bool | false | BACKLOG #20; only while ≥ 3 other candidates remain. Also covers the first round of the next game (`carry.lastFake`) |
+| `antiStreak` | 上一局嘅假畫家呢局唔做 | bool | false | BACKLOG #20; only while ≥ 3 other candidates remain. Also covers the first round of the next game (`carry.lastFake`; with several fakes `carry.lastFakes`, and all of them sit out while ≥ fakes + 2 candidates remain) |
 | `topics` | 題目類別 | categories → `{ cats, levels }` | `{ cats: [], levels: [] }` | empty cats = every drawable category; empty levels = 簡單 + 中等 (level 3 is not drawable one stroke at a time). Only affects words the app picks (手機出題, and the QM's 🎲) |
 | `vote` | 投票方式 | select `ballot` / `point` | `ballot`; `point` in a one-phone room | `ballot` = each artist picks on a phone in secret (one phone: in turn, behind hand-over cards). `point` = **一齊指** (U7, the research's physical 3-2-1 point): the table counts 「三、二、一，指！」, everybody points at once, one person enters who pointed at whom (§3.5) |
 | `passPhone` | — (hidden) | bool | `false`; `true` in a one-phone room | set by `config.defaults` from `env.singleDevice` (DESIGN §7.1 #3): the phone goes round, so secret ballots start with a shared look at the picture and the cues say 「輪流投」 (§3.5) |
@@ -112,10 +114,13 @@ plays through the fuzzer for every n.
 | `noscore` | 唔計分 | always | `scoring: 'none'`, rounds 0 | 「新版盒玩法：每局淨係分勝負，每人一局」 |
 
 Tested: every preset is valid for every n, plays to the end, and no two presets play the same (their summaries differ).
+Every preset patch carries `fakes: 1`: a preset is a known-good set-up, and several fakes is an explicit choice in the form.
 
 ### Validation
 
-Errors (block start): head-count outside 3–10; any key with an out-of-range value; `qm: 'player'` below 4 players.
+Errors (block start): head-count outside 3–10; any key with an out-of-range value; `qm: 'player'` below 4 players; more fakes
+than the artists hold (「6 個畫家最多 2 個假畫家：真畫家要比假畫家多最少 2 個。」). `config.defaults` clamps a remembered `fakes`
+to the new head-count, so a smaller table never starts with a refused value.
 
 Warnings (shown, do not block): ≤ 3 artists (「好易俾人睇穿」; with a QM: 「官方最少要 5 人」 — the research's "reject unless
 allowUnofficialCounts": choosing 輪流出題 at 4 is that explicit opt-in); ≥ 9 artists (the fake is hard to catch); `escape` with ≤ 5 artists
@@ -131,7 +136,10 @@ catch), and a warning about `first: 'qm'` that fired on every default app-QM set
 2. The word: app mode draws through the bag (`draw`, filtered by categories and levels, relaxing level → category → everything;
    an emergency list covers a bank that cannot be loaded). Player mode: typed (or rolled) at `qm-input`.
 3. The fake is dealt **uniformly at random among the artists** (never chosen by the QM; the QM is never the fake). `antiStreak`
-   keeps last round's fake out of the draw while enough candidates remain.
+   keeps last round's fake out of the draw while enough candidates remain. With `fakes` > 1: `min(fakes, maxFakes(present artists))`
+   distinct fakes, uniformly at random, kept in seat order (`round.nFakes` is the public count, fixed at the start of the round);
+   `antiStreak` keeps all of last round's fakes out while at least fakes + 2 candidates remain (3 with one fake, as before). One fake
+   makes exactly the same random draw as before the option existed.
 4. First drawer: see `first` (official: the QM picks). With the app as QM it is random over all artists, independent of who the fake is (BACKLOG #20).
 5. Drawing order is clockwise (seat order) from the first drawer, two laps, so nobody ever draws twice in a row.
 
@@ -349,6 +357,86 @@ public (`view.absent`, 💤 on the order chips and the score strip) and are neve
 - Refused (state unchanged → the shell says this game cannot) when fewer than 3 artists (plus the QM in player mode) would be left.
 - Unavoidable and by decision: when the round goes on after a seat is marked absent, the table learns that seat was not the fake.
 
+### 3.10 Several fakes (`fakes` 2–3, house rule)
+
+The research's large-group variant (`docs/research/fake-artist.md`, 「Two fake artists」, **[HOUSE]**), generalised to N = 2 or 3 fakes.
+Everything not listed here works as with one fake; with `fakes: 1` nothing changes (same random draws, same texts, same views plus the
+new public fields below).
+
+**Deal.** N distinct fakes, uniformly at random among the present artists (§2 Dealing). Each fake's card is the ✕ alone (「呢局有 3 個假畫家，
+你唔知其他係邊個。」): the fakes do not know each other (the research catalogue's design choice). How many fakes there are is public from the deal
+(`view.fakeCount`, the deal cue 「有兩個人係假畫家，佢哋唔知題目，亦唔知另一個假畫家係邊個。」, the 💡 sheet). The QM's card lists them all.
+
+**Vote.** Still one vote per artist (both vote modes; the screens are the same, the title says 「有 2 個假畫家：揀你最肯定嘅一個」).
+**[DESIGN]** The BGG poster gives every artist two votes; one vote keeps 一齊指 to one finger and the secret ballot to one pick, and is
+recorded as an open question. **Exposed** = among the N most-voted players (`cutVotes(counts, N, artists)`): players strictly above the
+N-th highest count are `sure`, players on it are the `edge`; nobody without a vote is ever exposed. When `sure + edge` holds more than N
+players (a tie on the cut, `cut.over`), the tie rule decides:
+
+| situation | must-guess | escape | revote |
+|---|---|---|---|
+| nobody voted | nobody exposed | nobody | nobody |
+| ≤ N voted for, or no tie on the cut | the N most voted (fewer if fewer got votes) | same | same |
+| tie on the cut | `sure` + the whole `edge` (ties exposed) | `sure` only (the tied are let off) | if a fake is in the `edge` and somebody present stands outside it: those outside (the `sure` ones too) vote again among the `edge` for the `N − sure` places left; a second ballot that fills exactly those places decides, a second tie (or no ballots) exposes the whole `edge`. Otherwise as must-guess |
+
+With N = 1 this is exactly the one-fake table of §3.5. `round.out` (everybody counted as exposed) and `round.exposed` (the fakes among them)
+are public once the vote is settled; the tally names them (「🎯 揪到假畫家：阿明、阿B！」, 「票數最高嘅 2 個算被揪出：…」, 「仲有 1 個假畫家冇被揪出。」).
+A fake nobody exposed stays hidden until the result.
+
+**Guess.** Every exposed fake has exactly one guess, all at the same time:
+
+- 開口講: they say their guesses together on a 3-2-1 (the cue: 「阿明、阿B被揪出嚟喇！每人有一次機會：數三、二、一，一齊大聲講出你估嘅題目。」).
+  The judge's screen has one row per exposed fake, each with its own two-tap ✅ 啱 / ❌ 錯 (`{type:'verdict', correct, fake}`); a ruled row shows
+  its verdict. The phase ends when every guess is ruled.
+- 打字: each exposed fake types on its own phone. **Nothing is shown until the last exposed fake has sent** (the others see 「已交 ✓」 /
+  「打緊…」; the sender sees its own text). Then guesses that match the bank are right by themselves; the rest go to the judge (`judge` phase),
+  one row each.
+- The judge: the human QM; else the host seat unless it is an EXPOSED fake; else the next present artist after the first exposed fake that is
+  not exposed. Hidden fakes are deliberately not skipped (skipping one would name it); a hidden fake that judges has already escaped and gains nothing.
+- Host 下一步 / autoAct: an unsent typed guess counts as no answer (wrong); an unruled guess as wrong (`by: 'auto'`). Never a win for a fake.
+
+**Score and win.** A fake **failed** when it was exposed and did not guess right; every other fake (hidden, or exposed and right) did **fine**.
+
+| | points (`points`) | who wins the round (both modes) |
+|---|---|---|
+| each fine fake | +1 (one fake: +2) | |
+| the QM | +1 per fine fake (one fake: +2) | |
+| each real artist | +1 per failed fake (one fake: +1) | |
+| the round | | the real artists only when **every** fake failed; otherwise the fakes and the QM, as one team |
+
+The research's 2-fake sample, reproduced exactly (tested in both QM modes):
+
+| exposed | guesses | real artists | fakes | QM | outcome |
+|---|---|---|---|---|---|
+| both | both wrong | +2 each | 0 | 0 | `guess-wrong` (artists win) |
+| both | both right | 0 | +1 each | +2 | `guess-right` |
+| both | one right | +1 each | the right one +1 | +1 | `split` |
+| one | wrong | +1 each | the hidden one +1 | +1 | `split` |
+| one | right | 0 | +1 each | +2 | `guess-right` (the poster's missing case, scored like nobody exposed) |
+| none | — | 0 | +1 each | +2 | `escaped` |
+
+Three fakes follow the same rule (e.g. two failed + one hidden → every real artist +2, the hidden fake +1, the QM +1). `split` is a new
+outcome (some fakes failed, some did fine), headline 「🕶️ 假畫家贏：阿B 冇事」 plus 「真畫家要個個假畫家都被揪出兼估錯先贏。」.
+唔計分: no points; the round's winners are as in the table. Stats: `fakeWins` counts every fine fake, `caught` every exposed fake, `spotted` a
+vote for any fake.
+
+**Absent (§3.9).** Any fake (or the QM) marked absent before the vote is settled voids the round; the voided recap lists every fake. After it:
+an exposed fake with an open guess gives no answer (`by: 'away'`), a hidden fake changes nothing, a judge who leaves is re-picked. A table
+that drops below the artists N fakes need deals fewer fakes from the next round on (`round.nFakes`), and the cue says how many.
+
+**One phone.** 一齊指 stays the default (one finger each). The spoken guess's public card names the first present exposed fake and stays on it
+while the judge rules row by row (no re-gating); the hand-over screen names them all: 「阿明、阿B 望住幅畫，數三、二、一，一齊大聲講出佢哋估嘅題目
+（每人得一次機會）。講完就交俾 阿C 判斷。」. Typed guesses walk the phone to each exposed fake still typing (`focus.pids`).
+
+**💡 and 📖.** The rules sheet gains 「幾個假畫家」. With N > 1 the 💡 sheet's own card is this table's rule (`view.hintRoleText`, e.g. the
+fake: 「…呢局有兩個假畫家，你唔知其他係邊個…點贏：冇俾人揪出，或者被揪出但估中題目（每個冇事嘅假畫家 +1）。只要有一個假畫家冇事，假畫家（同出題者）就贏。」),
+and `view.rolesInPlay` carries this table's cards under their own ids (`artist-many`, `fake-many`, `question-master-many`, with name, emoji, team,
+text and count) so the one-fake rules text is not shown. Hints use the plural (「有兩個假畫家：揀一個你最肯定嘅；唔可以投自己。」,
+「被揪出嘅假畫家每人估一次；真畫家要個個假畫家都揪出兼估錯先贏。」) and stay role-neutral: a hidden fake reads what the table reads.
+
+**Old snapshots.** A host snapshot from before this option (`round.fake`, `round.guess`, `lastFake`) is read as one fake and brought to the
+new shape (`upgrade`) by the first action after a restore.
+
 ## 4. Single-device play and paper mode
 
 **One phone, 📱** — the shared-phone contract (DESIGN §7.1; one-phone playtest 2026-10-04: F1–F8, #2, #4, #5, #29, #30, U7). The app is the QM
@@ -397,23 +485,26 @@ cfg                normalised config                    host         the host se
 players, order     seat order                           inkEpoch     bumped for every round started after the first
 pens {pid:hex}     one distinct pen per seat (public)   cueAck       id of the last acknowledged narration line
 phase, deadline, timerLabel                             qmPtr        index of the next QM (player mode)
-roundNo, started, totalRounds (0 = open target game), ending          lastFake     previous scored round's fake (or carry.lastFake)
+roundNo, started, totalRounds (0 = open target game), ending          lastFakes[]  previous scored round's fakes (or carry.lastFakes / lastFake)
 scores {pid:n}, wins {pid:n} (rounds won), stats {pid:{fake,fakeWins,caught,qm,spotted}}
-history[]          finished rounds (public once finished): { n, qm, fake, word, theme, outcome, fakeSide, caught, tieRule, judge, scoring,
-                   winners, round1, round2, guess, deltas } — or a voided one { n, voided: true, qm, word, theme, fake, phase,
+history[]          finished rounds (public once finished): { n, qm, fake (the first), fakes[], exposed[], out[], tied[], word, theme,
+                   outcome, fakeSide, caught, tieRule, judge, scoring, winners, round1, round2, guess (the first), guesses[], deltas }
+                   — or a voided one { n, voided: true, qm, word, theme, fake, fakes[], phase,
                    why: 'host' | 'absent', absent: pid | null }
 absent {pid:true}  PUBLIC: seats the host marked absent (D4)
 round: {
   n, key, redo            n = the round number shown; key = rounds started (cue ids); redo = dealt again after 呢鋪唔計
   qm, artists[]           artists in seat order starting left of the QM (all seats without a QM)
   theme                   PUBLIC once dealt          word, alt[]   PRIVATE
-  fake                    PRIVATE until caught / the round is over
+  fakes[]                 PRIVATE (seat order) until exposed / the round is over; nFakes = how many (PUBLIC)
   draft {seq,theme,word,alt}   PRIVATE to the QM        acks {pid:true}
   turnOrder[], turn, strokes[{pid,lap,kind}]     kind: ink | paper | forfeit | away (an absent artist's skipped turn)
   vote {round, voters[], candidates[], votes{pid:target|null}}      votes PRIVATE until the tally
   tally1, tally2 {round, counts, top, votes, abstained}             public after the reveal
-  caught (null while a second ballot is pending), revotePending, next ('revote' | 'guess' | 'score')
-  judge, guess {text, mode, correct, by}      by: judge | match | none | auto | away (the caught fake left)
+  cut {sure, edge, over}  the first ballot's cut (§3.10; one fake: edge = the tied top)
+  caught (any fake exposed; null while a second ballot is pending), exposed[] (the exposed fakes), out[] (everybody counted
+                          as exposed) — null until the vote is settled; revotePending, next ('revote' | 'guess' | 'score')
+  judge, guesses [{pid, text, sent, correct, by}]   one per exposed fake; by: judge | match | none | auto | away (the fake left)
   rv                      the reveal object (public)
   seen {pid:true}         result: who has tapped 睇完 (public, D3)
 }
@@ -436,8 +527,8 @@ All from a seat (`pid` must be one of the players); anything else is ignored and
 | `{type:'done'}` | draw | **paper mode**, the current drawer or the QM | `turn++` (`kind: 'paper'`) |
 | `{type:'skip'}` | draw | the current drawer | give the stroke up (`kind: 'forfeit'`) |
 | `{type:'vote', target}` | vote / revote | sender is in `vote.voters`, has not voted, target ∈ candidates and ≠ self (or `null` = abstain, used by the host) | record; all voted → tally |
-| `{type:'guess', text}` | guess (typed) | sender is the fake, text a string | match → result; empty → wrong; else → judge |
-| `{type:'verdict', correct}` | guess (spoken) / judge | sender is the judge, `correct` a boolean | result |
+| `{type:'guess', text}` | guess (typed) | sender is an exposed fake that has not sent, text a string | match → right; empty → wrong; else waits for the judge. Once every exposed fake has sent: all ruled → result, else → judge |
+| `{type:'verdict', correct, fake?}` | guess (spoken) / judge | sender is the judge, `correct` a boolean, `fake` (several fakes) an exposed fake whose guess is open; without it, the first open guess | that guess ruled; every guess ruled → result |
 | `{type:'next', seats?, table?}` | result | an artist or the QM at the table who has not tapped yet (`table: true`: any present seat; the listed readers count) | 睇完: mark it (and `seats`, the other seats of a passed-round phone); every present artist + QM → next round, or `over` |
 | `{type:'start-vote'}` | vote, `look` | any present seat | the shared look at the picture is over: the ballot walk starts |
 | `{type:'count'}` | vote / revote, `point` | any present seat | 一齊指: `countAt` = now (again: a new count) |
@@ -447,7 +538,7 @@ All from a seat (`pid` must be one of the players); anything else is ignored and
 
 `@next` (host 下一步, second press) per phase: `qm-input` deal a bank word; `deal` everybody counts as having looked; `first` random first drawer; `draw`
 give the stroke up (paper: counts as done); `vote`/`revote` missing ballots become abstentions (flagged in the reveal, never convict); `tally` move on;
-`guess`/`judge` the guess counts as wrong; `result` next round (whoever has not tapped 睇完 yet).
+`guess`/`judge` every open guess counts as wrong (typed: an unsent guess is no answer, a sent one still goes to the judge); `result` next round (whoever has not tapped 睇完 yet).
 
 | host action | when | effect |
 |---|---|---|
@@ -462,14 +553,14 @@ give the stroke up (paper: counts as done); `vote`/`revote` missing ballots beco
 
 ### 5.4 view (whitelist), focus, canInk
 
-- `view(state, pid)` builds a fresh object: `me, phase, title, subtitle, round {n, total, key, redo}, mode {…, scoring}, qm, artists, seats, pens, scores, wins, absent` (D4, 💤), `theme, fake` (null until caught / round over),
-  `myRole` (`artist` / `fake` / `question-master`, own role only), `mine` (the card: `{role, theme, word}` — `word: null` for the fake — and `fake` only for the QM),
+- `view(state, pid)` builds a fresh object: `me, phase, title, subtitle, round {n, total, key, redo}, mode {…, scoring}, qm, artists, seats, pens, scores, wins, absent` (D4, 💤), `theme, fake` (null until caught / round over; several: the first public one), `fakes` (the public fakes: the exposed ones, all of them once the round is over), `fakeCount` (public from the deal),
+  `myRole` (`artist` / `fake` / `question-master`, own role only), `mine` (the card: `{role, theme, word}` — `word: null` for the fake — and `fake` (+ `fakes` with several) only for the QM), `hintRoleText` (several fakes: this table's text for the own role),
   `draft` (QM), `ready`, `first`, `draw` (`current, lap, laps, total, turn, order, counts, canDraw, canDone, minLen`), `vote` (`candidates, voters, done, total, canVote, mode, look, countAt, counts, countMs`, and `myVote` only the viewer's own),
-  `rolesInPlay` (`artist` × artists − 1, `fake` × 1, `question-master` × 1 with a human QM: counts only, re-run #5),
-  `tally` (after the reveal), `guess` (`judge, stage, text, canGuess, canJudge, handOver`, `word` for the judge only), `reveal`, `seen` (result: `{ who, total }`, D3), `last`, `deadline`, `hint`.
+  `rolesInPlay` (`artist` × artists − 1, `fake` × 1, `question-master` × 1 with a human QM: counts only, re-run #5; several fakes: `artist-many` / `fake-many` / `question-master-many` with their own texts, §3.10),
+  `tally` (after the reveal; several fakes also `fakes, out, tie, tied`), `guess` (`judge, stage, text, canGuess, canJudge, handOver, fakes` (who guesses), `list` [{pid, sent, text, correct, by}] — texts and verdicts only once every typed guess is in, your own text to you; `word` for the judge only), `reveal`, `seen` (result: `{ who, total }`, D3), `last`, `deadline`, `hint`.
 - `focus`: `qm-input`/`first` → QM (`label` 出題 / 揀邊個先畫); `deal` → artists not yet looked (`label: '睇卡'`); `draw` → the drawer, `open: true`,
   `step: 'draw:{turn}'`, `label: '畫第 N 筆'`; `vote`/`revote` → voters not yet voted (`step: 'vote:{1|2}'`, `label` 「投票 · 全部投完先好講」 /
-  「再投 · …」) — `null` during the shared look and in 一齊指; `guess` → the judge (spoken: `open: true`, `label: '開口估題目'`; on one phone the caught fake instead, re-run N1) or the fake (typed:
+  「再投 · …」) — `null` during the shared look and in 一齊指; `guess` → the judge (spoken: `open: true`, `label: '開口估題目'`; on one phone the (first present) caught fake instead, re-run N1) or the exposed fakes still typing (typed:
   `label: '打字估題目'`); `judge` → the judge (`step: 'judge'`); otherwise `null`. `open` / `step` / `label` are one-phone hints (DESIGN §7.1).
 - `blocking(state, pid)` (stall detection): the seats in `focus`, and on the result a present artist / QM that has not tapped 睇完 (so a dead
   phone there gets 代佢做 = 睇完); nobody during the tally linger; never an absent seat. Tested: whenever there is no deadline and no result,
@@ -480,7 +571,7 @@ give the stroke up (paper: counts as done); `vote`/`revote` missing ballots beco
 ### 5.5 autoAct (a stalled seat)
 
 `qm-input` → `qm-auto`; `deal` → `ready`; `first` → the first artist; `draw` → `skip` (phone) / `done` (paper); `vote`/`revote` → abstain; typed `guess` → an empty guess;
-spoken guess and `judge` → 「錯」; `result` → `next` (a seat that has not tapped 睇完). An automatic action never convicts and never hands the fake
+spoken guess and `judge` → 「錯」 for the first open guess (`fake` named when there are several); `result` → `next` (a seat that has not tapped 睇完). An automatic action never convicts and never hands the fake
 a win. An absent seat gets nothing.
 
 ### 5.6 Results and explanation
@@ -490,8 +581,10 @@ a win. An absent seat gets nothing.
 | `escaped` | 假畫家贏：冇人揪到佢 | fake +2, QM +2 (player mode) |
 | `guess-right` | 假畫家贏：被揪出，但估中咗題目 | fake +2, QM +2 |
 | `guess-wrong` | 真畫家贏：假畫家估錯題目 | every real artist +1 (however they voted); fake and QM 0 |
+| `split` (several fakes only) | 假畫家贏：阿B 冇事 | each fine fake +1, the QM +1 per fine fake, every real artist +1 per failed fake (§3.10) |
 
-唔計分 (`scoring: 'none'`): no deltas; the round's winners are the fake (+ the QM) or every real artist, counted in `wins`.
+唔計分 (`scoring: 'none'`): no deltas; the round's winners are the fake (+ the QM) or every real artist, counted in `wins`. Several fakes: the scoring
+table of §3.10.
 
 With the app as QM the QM share simply does not exist (research: single shared phone / app QM). No negative points, no other bonuses. Game end: the first to reach `target` (checked when
 the round is scored; overshoot is legal) or after `rounds` rounds. Several players over the target in one round: highest total wins, equal totals share (documented in the rules text).
@@ -511,8 +604,8 @@ every other seat's hint (and every public cue) is unchanged. Roles are explained
 | qm-input | QM 「你係出題者：打主題同題目（或㩒🎲），再㩒「出題」。」 / others 「等阿B出題。主題公開，題目淨係真畫家知。」 |
 | deal | 「㩒住張卡睇題目（假畫家只見到 ✕），睇完㩒「睇完喇」。」 |
 | draw | drawer (phone) 「輪到你：喺畫板一筆過畫完，放手就算一筆。」, (paper) 「…畫完再㩒「畫完」。」 / others 「睇住阿明畫；留意邊個畫得唔似。」 / QM 「你唔使畫，睇住大家畫；假畫家贏，你都贏。」 |
-| vote | 「揀你覺得係假畫家嘅人再確定；唔可以投自己。」 |
-| guess | fake 「你被揪出：打出你估嘅題目，只有一次機會。」 / judge 「聽佢估咗乜，啱就㩒「啱」，唔啱㩒「錯」。」 |
+| vote | 「揀你覺得係假畫家嘅人再確定；唔可以投自己。」 (several: 「有兩個假畫家：揀一個你最肯定嘅；唔可以投自己。」) |
+| guess | fake 「你被揪出：打出你估嘅題目，只有一次機會。」 / judge 「聽佢估咗乜，啱就㩒「啱」，唔啱㩒「錯」。」; several exposed: 「你被揪出：打出你估嘅題目，一次機會；全部人打完先公開。」, after sending 「打咗喇，等其他被揪出嘅假畫家打完。」, judge 「聽佢哋估咗乜，逐個判：…」, the table 「被揪出嘅假畫家每人估一次；真畫家要個個假畫家都揪出兼估錯先贏。」 |
 | tally | 「睇吓邊個投邊個，幾秒後自動繼續。」 |
 | result | 「睇吓題目、假畫家同邊個贏，睇完㩒「睇完」。」 / after the tap 「等其他人睇完，齊人就開下一局。」 (「…睇總結。」) |
 | any (absent seat) | 「房主當咗你唔喺度；返咗嚟就叫房主加返你。」 |
@@ -566,6 +659,15 @@ every other seat's hint (and every public cue) is unchanged. Roles are explained
 | one phone: strokes public (`open`), ballots / guesses named; the shared look before secret ballots (⏭ starts the walk); 一齊指 count → entry → tally, refused entries, revote by pointing; fuzz over one-phone configs; whole-table 睇完; rules / help wording; defaults and the warning | `fake-artist one phone: …` (7 tests), `config.defaults with { singleDevice }…` |
 | one phone UI: the drawer's public screen without the re-peek card, 「唔記得題目？」 private hand-over and back; 一齊指 on the table screen; the look → 開始投票; 「全部投完先好講」; the judge's picture first; one-tap 大家睇完 | `fake-artist ui one phone: …` (3 tests) |
 | one phone through the real play screen: deal walk, a public card for every stroke, 一齊指 in the middle, the public guess card, one-tap result, the next deal gated | `fake-artist, one phone through the real play screen …` |
+| several fakes — config: default 1, presets 1, field 1..`maxFakes`, validate limit and junk, summary only when > 1, defaults clamp, help texts | `fakes: config — default 1 everywhere…` |
+| several fakes — deal: distinct, seat order, uniform, each fake sees ✕ only, the QM sees all; deal cue; 💡 roles for this table | `fakes: 2 and 3 fakes are dealt…` |
+| `cutVotes`: the N most voted, ties on the cut, nobody without a vote, one fake = the tied top | `fakes: cutVotes…` |
+| exposure × tie rule (must-guess / escape / revote, a second tie, the sure place, no fake in the tie) and a random oracle for 2 and 3 fakes | `fakes: exposure by tie rule…`, `fakes: exposure oracle…` |
+| the scoring table (research sample, both QM modes, 3 fakes), stats; 唔計分 winners | `fakes: the scoring table…`, `fakes: 唔計分…` |
+| spoken and typed multi-guess: one verdict per fake (`fake`), hidden typed texts until all are in, matches, host 下一步, autoAct, the judge never an exposed fake | `fakes: spoken guess…`, `fakes: typed guess…` |
+| absent with several fakes: void before settlement (recap lists all), hidden fake after, exposed fake away, judge replaced, fewer fakes for a smaller table | `fakes: absent…` |
+| one phone with 3 fakes: 一齊指, the steady public guess card, plural hand-over hint | `fakes: one phone…` |
+| fuzz in every mode with 2 / 3 fakes; privacy swap of a hidden fake; carry / antiStreak; an old snapshot plays on; plural cues, hints and recap; the UI (QM card, tally, judge rows, hidden typed guesses, result) | `fakes: fuzz…`, `fakes: privacy…`, `fakes: carry…`, `fakes: a host snapshot…`, `fakes: cues, hints…`, `fakes UI…` |
 
 Browser checks done (own headless Chrome via CDP, iPhone-size viewport, the real app in local mode): deal with peek (fake vs artist), pass gates, ten strokes drawn on the
 real Canvas with the mouse (an accidental tap on turn 3 was discarded and did not advance the turn), vote/tally/guess/result in both draw modes, the typed-guess and
