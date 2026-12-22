@@ -15,7 +15,8 @@
 // except to the device that owns the seat.
 //
 // Wire format as implemented (DESIGN §8; every message is JSON with a string `t`):
-//   client → host   hello  { v: 2, build, deviceId, seats: [{ name, token? }] }
+//   client → host   hello  { v: 2, build, deviceId, seats: [{ name, token? }] }   a token nobody holds is adopted for
+//                          that NEW seat (the phone made it before dialling: its retries land back in the same seat)
 //                   claim  { v: 2, build, deviceId, pid }  ask the host for a disconnected seat back (lost token)
 //                   act    { pid, action, rev, id? }   → ack { id, ok } after the resulting views
 //                   ink    { pid, stroke, pts, end?, color?, width?, eraser? | op }
@@ -84,6 +85,9 @@ export const TIMER_LINGER_MS = 60_000;    // a timer that rang stays on screen t
 const TIMER_LABEL_MAX = 24;
 const CLAIMS_MAX = 8;
 export const GROUP_KEY = 'bgb:group';
+
+/** A token a phone may bring for its new seat (util.uid shape, or anything as plain and as long). */
+const TOKEN_RE = /^[\w-]{12,64}$/;
 
 const VERSION_REASON = '版本唔同，兩邊都 refresh 一下個頁面';
 const V1_REASON = '呢間房用緊新版本嘅桌遊盒 — 請重新整理個頁面再入';
@@ -505,9 +509,9 @@ export class Room {
     return PALETTE.find((c) => !used.has(c)) ?? PALETTE[this.players.length % PALETTE.length];
   }
 
-  #addPlayer(name, deviceId, { spectator = false } = {}) {
+  #addPlayer(name, deviceId, { spectator = false, token = null } = {}) {
     const p = {
-      id: `p${++this.pidSeq}`, name, token: uid('t'), seat: 0, color: this.#freeColor(name),
+      id: `p${++this.pidSeq}`, name, token: token ?? uid('t'), seat: 0, color: this.#freeColor(name),
       deviceId, connected: true, spectator, kicked: false, keep: false, offlineSince: null,
     };
     this.players.push(p);
@@ -602,17 +606,30 @@ export class Room {
     if (wanted && this.banned.has(wanted)) return reject('你已經被請出咗房');
 
     const owned = [];
-    const fresh = [];
+    const fresh = [];          // [{ name, token }] — token: the one the phone brought for its new seat, if usable
+    const renames = new Map(); // owned seat → the name its hello carries now
+    const brought = new Set();
     for (const s of seats) {
       const p = typeof s?.token === 'string' ? this.players.find((x) => x.token === s.token && !x.kicked) : null;
-      if (p) { if (!owned.includes(p)) owned.push(p); continue; }
+      if (p) {
+        if (!owned.includes(p)) owned.push(p);
+        const n = this.#cleanName(s?.name);
+        if (n && n !== p.name) renames.set(p, n);
+        continue;
+      }
       const name = this.#cleanName(s?.name);
-      if (name) fresh.push(name);
+      if (!name) continue;
+      // A new seat may bring its own token (stored on the phone before it dialled): a retry whose first hello got
+      // through then says hello with it and lands back in this seat. Only a well-formed one nobody holds is taken.
+      const tok = typeof s?.token === 'string' && TOKEN_RE.test(s.token) && !brought.has(s.token)
+        && !this.players.some((x) => x.token === s.token) ? s.token : null;
+      if (tok) brought.add(tok);
+      fresh.push({ name, token: tok });
     }
     if (!owned.length && !fresh.length) return reject('要填返個名先');
 
     const taken = new Set();
-    for (const name of fresh) {
+    for (const { name } of fresh) {
       if (this.#nameTaken(name) || taken.has(name)) {
         // #6: the name belongs to a seat whose phone is away — offer to claim it back (the host approves)
         const ghost = this.players.find((p) => p.name === name && !p.connected && !p.kicked && p.deviceId !== this.hostDeviceId);
@@ -641,7 +658,16 @@ export class Room {
     dev.build = typeof msg.build === 'string' ? msg.build.slice(0, 40) : '';
     const losers = new Set(owned.filter((p) => p.deviceId && p.deviceId !== dev.id).map((p) => p.deviceId));
     for (const p of owned) p.deviceId = dev.id;
-    for (const name of fresh) this.#addPlayer(name, dev.id, { spectator: this.phase !== 'lobby' });
+    // A seat the phone retried under a corrected name before its welcome came back (client.js buildHelloSeats) takes
+    // the new name — in the lobby, and only if nobody has it. In a game names stay.
+    if (this.phase === 'lobby') {
+      for (const [p, name] of renames) {
+        if (this.#nameTaken(name) || taken.has(name)) continue;
+        p.name = name;
+        taken.add(name);
+      }
+    }
+    for (const { name, token } of fresh) this.#addPlayer(name, dev.id, { spectator: this.phase !== 'lobby', token });
     for (const p of this.#seatsOf(dev.id)) { p.connected = true; p.offlineSince = null; }
     // the real owner is back: nobody else gets to claim these seats
     for (const p of owned) this.#dropClaim(p.id, `「${p.name}」已經用返自己部機連返`);

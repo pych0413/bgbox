@@ -290,6 +290,18 @@ game). Host-only `idle` — connected seats the table has waited on for stallMs 
   lobby-grace clock for that time), and it rejoins the signalling server at once under the same code. Transient
   PeerJS errors never end a client's retries — only a host `reject` or leaving does. `app.connLog()` keeps the last
   40 connection events (UTC, no tokens) for ⚙️ 連線記錄.
+- **Joining** (Dec 2026 real play: 「啱啱入去有啲難 link，要開幾次」). The first connect makes up to 3 quiet tries (a dial
+  gives up after 10 s; a signalling socket that never opened, broke, or a dial that hung gets a **fresh Peer** next
+  try) and waits up to 45 s for a host that is not on the signalling server (`peer-unavailable`: its phone locked or
+  the page refreshing — those waits use up no try). The join screen shows each step (連緊房主… / 連唔到，再試緊（2/3）… /
+  揾唔到房主 — 叫房主開返個畫面…) with 取消; a failure is worded for one 「🔄 再試」 button that keeps the code and the
+  name, and `?r=<code>` stays in the address bar while the join screen is up, so a refresh comes back to it. A new
+  seat's hello **brings its own token** (stored on the phone before the first dial; the host adopts a well-formed one
+  nobody holds), so any retry — a re-dial, 再試, the page reopened — lands in the seat its first hello made; a seat
+  still pending (never welcomed) retried under a corrected name is renamed in the lobby. No welcome within 12 s → one
+  re-dial. The free openrelay.metered.ca TURN relay is gone (its DNS answers 192.0.2.1 / 100::1) and was removed: the
+  ICE list is STUN only. A phone behind a carrier-grade / symmetric NAT needs a real TURN relay, which takes an account
+  with a TURN provider (its credentials would sit in this public page) — the owner's call, not made yet.
 - **Host refresh.** Snapshot of the room + session to localStorage on every change,
   restored under the same room code (v1 behaviour, kept).
 - Every room/session change → per-device messages (§8).
@@ -525,7 +537,7 @@ Client → host
 
 | t | payload | notes |
 |---|---|---|
-| `hello` | `{ v: 2, build, deviceId, seats: [{ name, token? }] }` | one device may register several seats |
+| `hello` | `{ v: 2, build, deviceId, seats: [{ name, token? }] }` | one device may register several seats; a new seat brings a token of its own (the host adopts it if well-formed and unused), so a retried join lands in the same seat |
 | `claim` | `{ v: 2, build, deviceId, pid }` | lost token: ask for an offline seat back; the host approves |
 | `act` | `{ pid, action, rev, id? }` | `pid` must belong to the sender's device; `id` → `ack` |
 | `ink` | `{ pid, stroke, pts, end?, color?, width?, eraser? } \| { pid, op }` | canvas stream, see §11 |

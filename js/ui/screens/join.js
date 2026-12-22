@@ -2,6 +2,13 @@
 // screens/join.js — enter a room code on a keypad made of dice (v1 design:
 // neon frame around the display, the next empty slot pulses, a tapped die
 // drops in), then your name.
+//
+// Joining is resilient on its own (Dec 2026, 「有時要開幾次條 link」): the core makes a few quiet tries
+// (net.js ClientNet.connect, client.js join) and this screen only shows what it is doing — 連緊房主… /
+// 連唔到，再試緊（2/3）… / 揾唔到房主 — 叫房主開返個畫面… — with 取消 beside it. When it does fail, the
+// same button becomes 「🔄 再試」 (code and name stay), so nobody has to reopen the link. While this screen
+// holds a full code the address bar keeps ?r=<code>, so a refresh comes straight back here; it is dropped
+// when the screen goes (joined, or back home).
 // ============================================================
 
 import { el, dieFace, addPips, toast } from '../dom.js?v=1';
@@ -12,9 +19,31 @@ import { inAppNotice, peerLooksDown } from '../status.js?v=1';
 
 const NAME_MAX = 12;
 
+/**
+ * PeerJS for this tap: the script the page loaded, or — when that one failed (a blip on a cold first visit) — one
+ * more load of the same file, so 「再試」 can work without reopening the link.
+ */
+async function peerFor(sh) {
+  if (await sh.whenPeer()) return true;
+  const old = document.getElementById('peerjs');
+  if (window.Peer || !old?.src || old.dataset.s !== 'fail') return !!window.Peer;   // still loading: whenPeer said all there is
+  const tag = document.createElement('script');
+  tag.id = 'peerjs';
+  tag.async = true;
+  tag.addEventListener('load', () => { tag.dataset.s = 'ok'; });
+  tag.addEventListener('error', () => { tag.dataset.s = 'fail'; });
+  tag.src = old.src;
+  old.replaceWith(tag);
+  return sh.whenPeer();
+}
+
 export function mountJoin(sh) {
   const { app, drafts } = sh;
   let busy = false;
+  let inflight = false;   // app.join() / app.claimSeat() has not settled yet: its own catch reports a failure
+  let failed = false;     // the last try failed in a way 再試 can fix: the join button says so
+  let retryClaim = null;  // …and that try was asking for a seat back (#6): 再試 asks again
+  let seq = 0;            // the tap in flight; one that was cancelled must not paint its late result
 
   const slots = el('div', { class: 'code-slots', 'aria-label': '已輸入嘅房間號碼' });
   const frame = el('div', { class: 'code-frame' }, slots);
@@ -27,7 +56,7 @@ export function mountJoin(sh) {
     enterkeyhint: 'go', value: drafts.name ?? '', 'aria-label': '你個名',
   });
   const joinBtn = el('button', { class: 'btn btn-primary btn-lg', type: 'button' }, '加入');
-  const status = el('p', { class: 'status' });
+  const status = el('p', { class: 'status', role: 'status', 'aria-live': 'polite' });
   // #6: the name belongs to a seat that dropped off — offer to take it back (the host approves)
   const claimBox = el('div');
   const cancelBtn = el('button', { class: 'btn btn-ghost btn-sm', type: 'button', style: { margin: '.5rem auto 0' } }, '取消');
@@ -39,6 +68,18 @@ export function mountJoin(sh) {
 
   const codeString = () => drafts.joinCode.join('');
 
+  /** ?r=<code> in the address bar while the code is complete (a refresh lands back here); none otherwise. */
+  function syncLink(keep = true) {
+    try {
+      const q = new URLSearchParams(location.search);
+      const code = codeString();
+      if (keep && isRoomCode(code)) q.set('r', code); else q.delete('r');
+      const s = q.toString();
+      const url = location.pathname + (s ? `?${s}` : '') + location.hash;
+      if (url !== location.pathname + location.search + location.hash) history.replaceState(history.state, '', url);
+    } catch { /* a sandboxed frame: the link is a nicety */ }
+  }
+
   function paintSlots() {
     const code = drafts.joinCode;
     const full = code.length === CODE_LEN;
@@ -49,11 +90,13 @@ export function mountJoin(sh) {
       return el('div', { class: 'code-slot' + cls }, v ? dieFace(v) : null);
     }));
     frame.classList.toggle('ready', full);
-    hint.textContent = full ? '夠數喇，㩒「加入」✓' : '㩒下面啲骰仔 ↓';
+    hint.textContent = full ? (failed ? '號碼冇變，㩒「再試」就得 ✓' : '夠數喇，㩒「加入」✓') : '㩒下面啲骰仔 ↓';
     hint.classList.toggle('done', full);
+    joinBtn.textContent = failed ? '🔄 再試' : '加入';
     joinBtn.disabled = !full || busy;
     backBtn.disabled = code.length === 0 || busy;
     clearBtn.disabled = code.length === 0 || busy;
+    syncLink();
   }
 
   for (let v = 1; v <= 6; v++) {
@@ -62,18 +105,30 @@ export function mountJoin(sh) {
     b.addEventListener('click', () => {
       if (busy || drafts.joinCode.length >= CODE_LEN) return;
       drafts.joinCode.push(v);
+      failed = false;
+      retryClaim = null;
       sfx('tap');
       paintSlots();
       if (drafts.joinCode.length === CODE_LEN) name.focus({ preventScroll: true });
     });
     pad.append(b);
   }
-  backBtn.addEventListener('click', () => { drafts.joinCode.pop(); paintSlots(); });
-  clearBtn.addEventListener('click', () => { drafts.joinCode = []; paintSlots(); });
+  backBtn.addEventListener('click', () => { drafts.joinCode.pop(); failed = false; retryClaim = null; paintSlots(); });
+  clearBtn.addEventListener('click', () => { drafts.joinCode = []; failed = false; retryClaim = null; paintSlots(); });
 
   function setStatus(text, kind = '') {
     status.textContent = text;
     status.className = 'status' + (kind ? ` ${kind}` : '');
+  }
+
+  /** Lock the form for a tap that is now talking to the host; 取消 stays available. */
+  function lock() {
+    busy = true;
+    inflight = true;
+    cancelBtn.hidden = false;
+    paintSlots();
+    name.disabled = true;
+    return ++seq;
   }
 
   async function doJoin() {
@@ -86,34 +141,41 @@ export function mountJoin(sh) {
     if (!n) { setStatus('❌ 填返個名先', 'err'); name.focus(); return; }
     sh.saveName(n);
 
-    busy = true;
-    paintSlots();
-    name.disabled = true;
-    setStatus(`連緊 ${code.split('').join('-')} …`);
+    claiming = false;
+    retryClaim = null;
+    const again = failed;
+    const my = lock();
+    setStatus(again ? '再試緊…' : `連緊 ${code.split('').join('-')} …`);
     try {
-      if (!(await sh.whenPeer())) throw new Error(sh.peerMissing);
+      if (!(await peerFor(sh))) throw new Error(sh.peerMissing);
+      if (my !== seq) return;                    // cancelled while PeerJS was loading
       await app.join(code, { names: [n] });
-      // join() resolves only once the host has welcomed us (it has its own 12 s timeout), and by then the
-      // shell has already swapped this screen for the lobby and called destroy(). A 20 s timer started
-      // here used to outlive the screen and call app.leave() — the "drops out of the lobby" bug from the
-      // first real-phone game (2026-10-03). Nothing is left to wait for.
-      busy = false;
+      // join() resolves only once the host has welcomed us (after its own quiet retries), and by then the shell
+      // has already swapped this screen for the lobby and called destroy(). Nothing is left to wait for here — a
+      // timer started here once outlived the screen and called app.leave() (the lobby drop of 2026-10-03).
+      if (my === seq) { busy = false; inflight = false; failed = false; }
     } catch (err) {
+      if (my !== seq) return;                    // cancelled (取消) or superseded: not this tap's to report
       console.error(err);
-      failJoin(friendlyError(err, '入唔到房 — 睇下啲骰啱唔啱，房主係咪仲開緊個頁面。'));
+      failJoin(friendlyError(err, '入唔到房 — 睇下啲骰啱唔啱，房主係咪仲開緊個頁面。'), { retry: !err?.refused && !err?.fatal });
     }
   }
 
   /** A failed dial must not leave the app half-joined, or the router would wait for a welcome forever. */
-  function failJoin(message) {
+  function failJoin(message, { retry = false, claim = null } = {}) {
+    seq++;
     // join() tears itself down on failure; leave() is only needed if it is still half-joined
     try { if (app.state.mode) app.leave(); } catch { /* already clean */ }
     busy = false;
+    inflight = false;
+    failed = retry;
+    retryClaim = retry ? claim : null;
     claiming = false;
     cancelBtn.hidden = true;
     name.disabled = false;
     paintSlots();
     setStatus('❌ ' + message, 'err');
+    paintNet();                                  // PeerJS may have been loaded afresh (peerFor) or failed again
     paintClaim();
     // the offer card explains it better than 「已經有人叫…」
     if (claimBox.childElementCount) setStatus('');
@@ -133,29 +195,32 @@ export function mountJoin(sh) {
   async function doClaim(c) {
     if (busy) return;
     sh.narrator.prime();
-    busy = true;
-    claiming = true;
     claimBox.replaceChildren();
-    paintSlots();
-    name.disabled = true;
+    claiming = true;
+    failed = false;
+    const my = lock();
     setStatus('問緊房主…');
     try {
-      if (!(await sh.whenPeer())) throw new Error(sh.peerMissing);
+      if (!(await peerFor(sh))) throw new Error(sh.peerMissing);
+      if (my !== seq) return;
       const res = await app.claimSeat(c.code, c.pid);
-      if (!busy) return;                       // cancelled meanwhile
-      if (res?.status !== 'approved') {
-        setStatus('⏳ 等緊房主批准… 叫房主㩒「批准」');
-        cancelBtn.hidden = false;
-      }
+      if (my !== seq) return;                    // cancelled meanwhile
+      inflight = false;                          // from here a refusal reaches update() as conn 'error'
+      if (res?.status !== 'approved') setStatus('⏳ 等緊房主批准… 叫房主㩒「批准」');
     } catch (err) {
+      if (my !== seq) return;
       console.error(err);
-      if (busy) failJoin(friendlyError(err, '問唔到房主。'));
+      failJoin(friendlyError(err, '問唔到房主。'), { retry: !err?.refused && !err?.fatal, claim: c });
     }
   }
 
   cancelBtn.addEventListener('click', () => {
+    seq++;
     try { if (app.state.mode) app.leave(); } catch { /* already clean */ }
     busy = false;
+    inflight = false;
+    failed = false;
+    retryClaim = null;
     claiming = false;
     cancelBtn.hidden = true;
     name.disabled = false;
@@ -163,8 +228,10 @@ export function mountJoin(sh) {
     setStatus('已經取消');
   });
 
-  joinBtn.addEventListener('click', doJoin);
-  name.addEventListener('keydown', (e) => { if (e.key === 'Enter') doJoin(); });
+  /** 加入 — or, after a failure 再試 can fix, the same thing again (a join, or asking for the seat back). */
+  const go = () => (failed && retryClaim ? doClaim(retryClaim) : doJoin());
+  joinBtn.addEventListener('click', go);
+  name.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   name.addEventListener('input', () => { drafts.name = name.value; });
 
   const inApp = inAppNotice(drafts.joinCode.length === CODE_LEN ? sh.roomLink(codeString()) : location.href);
@@ -172,7 +239,7 @@ export function mountJoin(sh) {
     el('header', { class: 'topbar' },
       el('button', {
         class: 'icon-btn', type: 'button', 'aria-label': '返回',
-        onclick: () => { if (!busy) sh.go('home'); else toast('連緊線，等一等'); },
+        onclick: () => { if (!busy) sh.go('home'); else toast('連緊線 — 唔想等就㩒「取消」'); },
       }, '‹'),
       el('h2', { text: '入房' }),
       el('span', { class: 'spacer' })),
@@ -199,13 +266,19 @@ export function mountJoin(sh) {
     el: root,
     update(st) {
       if (!busy) return;
-      // the host can refuse after the dial succeeded (room full, game running, claim refused…)
-      if (st.conn === 'error') failJoin(st.connMessage || (claiming ? '房主唔批准。' : '入唔到房，房主拒絕咗。'));
-      // otherwise show what the core says it is doing (e.g. "揾唔到房主 — 佢可能熄咗個頁面", 「等緊房主批准…」)
-      else if (st.connMessage) setStatus(claiming && st.claim?.status === 'waiting' ? `⏳ ${st.connMessage}` : st.connMessage);
+      if (st.conn === 'error') {
+        // the host can refuse after the dial succeeded (a claim refused while waiting…); while join() / claimSeat()
+        // is still running, its own catch reports the failure (and knows whether 再試 can help)
+        if (!inflight) failJoin(st.connMessage || (claiming ? '房主唔批准。' : '入唔到房，房主拒絕咗。'));
+        return;
+      }
+      // otherwise show what the core says it is doing (連緊房主… / 再試緊（2/3）… / 揾唔到房主… / 「等緊房主批准…」)
+      if (st.connMessage) setStatus(claiming && st.claim?.status === 'waiting' ? `⏳ ${st.connMessage}` : st.connMessage);
     },
     destroy() {
-        window.removeEventListener('online', paintNet);
+      seq++;
+      syncLink(false);
+      window.removeEventListener('online', paintNet);
       window.removeEventListener('offline', paintNet);
       peerTag?.removeEventListener('error', paintNet);
       peerTag?.removeEventListener('load', paintNet);
