@@ -345,6 +345,12 @@ Real play: 「誰是臥底嘅題目可以選擇換題目，唔使特別重開過
   開始投票 taps are gone.
 - **Who asked is never said or stored.** The table hears/sees 「有人唔識個詞，換咗新題目」; the engine keeps no trace of
   the asker (the same swap from any seat or the host leaves an identical state — tested).
+- **A seat that missed the re-deal.** The host can end the new deal without a seat (marking it 💤 through it, or 下一步).
+  Round 1 then runs while that seat has not seen its new word. Its own view says so, privately: `me.newWord`, a banner
+  「🔄 換咗新題目，你個詞唔同咗！㩒 🃏 睇返我個詞」 with a 「記住喇」 button (a late `ready`, which moves nothing else), and a
+  matching 💡 hint. On a shared phone `focus` calls that seat once with step `deal:swap:{n}` / label 「新題目，再睇詞語」.
+  The table view never says who; the speaking is never held up for it (`blocking` stays false). Skipping the deal with
+  no swap marks everybody ready as before.
 - **Stale taps.** `swap.at` = the swap count the tap was made on: two people confirming together swap once. A
   記住喇 carries the same `at` (`{ type: 'ready', at }`), so one made on the old word is not counted for the new word.
   The speaking step ids carry the swap number (`speak:1:round:0:swap1`), so a 講完喇 from before the swap is dropped.

@@ -3405,3 +3405,49 @@ test('undercover 換題, one phone through the real play screen: 睇返我個詞
     ph.destroy();
   });
 });
+
+test('undercover 換題 missed re-deal: a seat that never looked is told its word changed (marked absent through it, or the host skipped the deal)', () => {
+  // marked absent through the new deal, then back: round 1 is already running
+  const sim = mk(5, { seed: 21 });
+  rig(sim, 'CCCCU');
+  ready(sim);
+  assert.ok(sim.act('p1', SWAP(0)));
+  assert.ok(sim.host(ABSENT('p3')));
+  for (const p of ['p1', 'p2', 'p4', 'p5']) sim.act(p, { type: 'ready', at: 1 });
+  assert.equal(phase(sim), 'speak');
+  assert.ok(sim.host(PRESENT('p3')));
+  const v3 = sim.view('p3');
+  assert.equal(v3.me.newWord, true);
+  assert.equal(v3.me.word, sim.state.pair.civ, 'its card holds the new word');
+  assert.ok(/新題目/.test(v3.hint), v3.hint);
+  assert.equal(sim.view('p2').me.newWord, undefined, 'the seats that looked are not nagged');
+  assert.equal(JSON.stringify(view(sim, null)).includes('newWord'), false, 'the table never learns who');
+  assert.deepEqual(sim.focus(), { pids: ['p3'], step: 'deal:swap:1', label: '新題目，再睇詞語' }, 'a shared phone hands it to that seat');
+  assert.ok(sim.legal('p3').some((a) => a.type === 'ready'));
+  assert.equal(E.blocking(sim.state, 'p3'), false, 'the speaking is not held up for it');
+  assert.ok(sim.act('p3', { type: 'ready', at: 1 }));
+  assert.equal(phase(sim), 'speak', 'a late 記住喇 moves nothing');
+  assert.equal(sim.view('p3').me.newWord, undefined);
+  assert.equal(sim.focus(), null);
+
+  // the host pressed 下一步 through the deal
+  const sk = mk(5, { seed: 22 });
+  rig(sk, 'CCCCU');
+  ready(sk);
+  assert.ok(sk.act('p1', SWAP(0)));
+  sk.act('p1', { type: 'ready', at: 1 });
+  assert.ok(sk.host({ type: ACT.NEXT }));
+  if (phase(sk) === 'deal') assert.ok(sk.host({ type: ACT.NEXT }));
+  assert.equal(phase(sk), 'speak');
+  assert.equal(sk.view('p1').me.newWord, undefined);
+  for (const p of ['p2', 'p3', 'p4', 'p5']) assert.equal(sk.view(p).me.newWord, true, p);
+  for (const p of ['p2', 'p3', 'p4', 'p5']) sk.act(p, { type: 'ready', at: 1 });
+  assert.equal(sk.focus(), null);
+
+  // no swap: skipping the deal never raises the notice
+  const plain = mk(5, { seed: 23 });
+  rig(plain, 'CCCCU');
+  assert.ok(plain.host({ type: ACT.NEXT }));
+  if (phase(plain) === 'deal') plain.host({ type: ACT.NEXT });
+  assert.equal(plain.view('p2').me.newWord, undefined);
+});

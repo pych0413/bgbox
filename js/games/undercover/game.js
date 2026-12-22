@@ -688,6 +688,13 @@ const speakId = (s) => `speak:${s.round}:${s.speakKind}:${s.turn}${swapTag(s)}`;
  * 換題 is open from the deal until the first vote of the game opens (after that the clues would be thrown away),
  * at most MAX_SWAPS times. Public: the same for every seat.
  */
+/**
+ * Seats that have not looked at the new word after a 換題 although round 1 is already on (the host skipped the deal, or
+ * the seat was marked absent through it). Private per seat (`me.newWord`) and used for the one-phone gate; the table
+ * never learns who.
+ */
+const unseenSeats = (s) => (swapsOf(s) && (s.phase === 'speak' || s.phase === 'discuss') && s.history.length === 0
+  ? presentSeats(s).filter((p) => !s.ready[p]) : []);
 const canSwap = (s) => (s.phase === 'deal' || s.phase === 'speak' || s.phase === 'discuss')
   && s.history.length === 0 && swapsOf(s) < MAX_SWAPS;
 
@@ -1069,11 +1076,13 @@ function hintFor(s, pid) {
           ? '輪到你：再講一句形容你個詞，話俾大家知你唔係臥底，講完㩒「講完喇」。'
           : '輪到你：講一句形容你個詞，唔可以講出個詞或者入面嘅字，講完㩒「講完喇」。';
       }
+      if (seat && unseenSeats(s).includes(pid)) return '換咗新題目，你仲未睇過新詞！㩒 🃏 睇返我個詞，記住就㩒「記住喇」。';
       if (!seat) return '大家輪流講緊，一人一句。';
       if (!alive) return '你出咗局，靜靜聽就得，唔好爆料。';
       return s.speakKind === 'pk' ? '平票嘅人再講多一句，聽清楚先投。' : '聽佢點講，諗下佢個詞同你嘅係咪一樣。';
     }
     case 'discuss':
+      if (seat && unseenSeats(s).includes(pid)) return '換咗新題目，你仲未睇過新詞！㩒 🃏 睇返我個詞，記住就㩒「記住喇」。';
       if (seat && !alive) return '你出咗局，聽就得，唔好爆料。';
       if (seat && s.want?.[pid]) return '你想開始投票，等過半數人都㩒。';
       return '自由傾：邊個最可疑？傾夠就㩒「開始投票」。';
@@ -1138,6 +1147,7 @@ function meView(s, pid) {
     ready: !!s.ready[pid],
   };
   if (isBlank(s, pid)) m.blank = true;            // the white card knows what it is
+  if (unseenSeats(s).includes(pid)) m.newWord = true;   // 換題 landed while this seat was not there to look (private)
   if (s.phase === 'vote') {
     m.canVote = s.voters.includes(pid);
     m.targets = m.canVote ? targetsFor(s, pid) : [];
@@ -1393,7 +1403,8 @@ function markPresent(s, pid) {
 function skipStep(s, ctx) {
   switch (s.phase) {
     case 'deal':
-      for (const p of s.seats) s.ready[p] = true;
+      // after a 換題 a seat that never looked stays "not ready": it is told its word changed (`me.newWord`)
+      if (!swapsOf(s)) for (const p of s.seats) s.ready[p] = true;
       startRound(s, ctx);
       break;
     case 'speak': endTurn(s, ctx); break;
@@ -1517,7 +1528,12 @@ export const engine = {
     switch (a.type) {
       case 'ready': {
         // `at` (optional): the swap count the 記住喇 was made on — one made on the old word is not one for the new word
-        if (s.phase !== 'deal' || s.ready[pid] || (a.at !== undefined && a.at !== swapsOf(s))) return s;
+        if (s.ready[pid] || (a.at !== undefined && a.at !== swapsOf(s))) return s;
+        // a late 記住喇 after a 換題 (round 1 already running): the seat has now looked, nothing else moves
+        if (s.phase !== 'deal') {
+          if (unseenSeats(s).includes(pid)) s.ready[pid] = true;
+          return s;
+        }
         s.ready[pid] = true;
         if (presentSeats(s).every((p) => s.ready[p])) startRound(s, ctx);
         return s;
@@ -1595,6 +1611,12 @@ export const engine = {
         // after a 換題 every seat is handed the phone again, the one on screen too (a new `step`, §7.1 #2)
         return swapsOf(s) ? { pids, step: `deal:swap:${swapsOf(s)}`, label: '新題目，再睇詞語' } : { pids, label: '睇詞語' };
       }
+      case 'speak':
+      case 'discuss': {
+        // a seat that missed the re-deal after a 換題 gets its private look now (never when nobody missed it)
+        const pids = unseenSeats(s);
+        return pids.length ? { pids, step: `deal:swap:${swapsOf(s)}`, label: '新題目，再睇詞語' } : null;
+      }
       case 'vote': {
         const pids = s.voters.filter((p) => !(p in s.ballots));
         return pids.length ? {
@@ -1636,9 +1658,11 @@ export const engine = {
         if (!s.ready[pid]) out.push({ type: 'ready' });
         break;
       case 'speak':
+        if (unseenSeats(s).includes(pid)) out.push({ type: 'ready' });
         if (s.order[s.turn] === pid) out.push({ type: 'done', at: speakId(s) });
         break;
       case 'discuss':
+        if (unseenSeats(s).includes(pid)) out.push({ type: 'ready' });
         if (isAlive(s, pid) && !s.want?.[pid]) out.push({ type: 'start-vote' });
         break;
       case 'vote':

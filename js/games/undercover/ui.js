@@ -48,6 +48,7 @@ const SWAP = {
   used: '今局換題次數用晒（最多 3 次）',
   refused: '而家換唔到題目',
   news: '🔄 新題目！再睇一次張牌',
+  missed: '🔄 換咗新題目，你個詞唔同咗！㩒 🃏 睇返我個詞',   // round 1 is on and this seat never looked (private, view.me.newWord)
   why: '有人唔識個詞，換咗新題目。',
 };
 const ARM_MS = 3000;               // the fallback arm (no api.confirm) lasts this long
@@ -71,7 +72,15 @@ export function mount(root, api) {
   const seatsBox = el('div', { class: 'uc-seats', role: 'list' });
   const body = el('div', { class: 'uc-body' });
   const wordBox = el('div', { class: 'uc-word' });
-  const page = el('div', { class: 'uc' }, counts, seatsBox, body, wordBox);
+  // 換題 missed (the host skipped the deal / marked the seat absent through it): a banner until the seat has looked
+  const missedBtn = el('button', { class: 'btn btn-sm uc-missed-btn', type: 'button' }, '記住喇');
+  const missedBox = el('div', { class: 'uc-swapped uc-missed', role: 'status' }, el('strong', {}, SWAP.missed), missedBtn);
+  missedBox.hidden = true;
+  missedBtn.addEventListener('click', () => {
+    sfx('tap');
+    api.send({ type: 'ready', at: view?.swap?.n ?? 0 });
+  });
+  const page = el('div', { class: 'uc' }, counts, seatsBox, body, missedBox, wordBox);
   root.replaceChildren(page);
 
   // ---------- helpers ----------
@@ -852,6 +861,7 @@ export function mount(root, api) {
     paintSwap();
     screen.update(v, ctx);
     paintWordPanel(v);
+    missedBox.hidden = !(v.me?.newWord && !away(v.me.id));
 
     const step = v.phase === 'speak' ? v.speak.id : null;
     if (step && step !== lastSpeakStep && isMe(v.speak.pid)) sfx('join');           // your turn
