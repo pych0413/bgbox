@@ -10,6 +10,8 @@
 // { el, update(state), destroy() }; the router swaps controllers when the
 // target screen changes and otherwise just calls update(), so a half-typed
 // name, an open palette or a playing game UI is never rebuilt by an echo.
+// The play screen is one per GAME (logic.screenInstance, room view `gameNo`):
+// a 🔁 重新開始 mid-play swaps in a fresh one, nothing of the last deal kept.
 //
 // Contract notes (DESIGN §15):
 //  - `startShell(app, root)` takes a third, optional argument { narrator }.
@@ -39,6 +41,7 @@ import { createNightDim } from './night.js?v=1';
 import { createStatus } from './status.js?v=1';
 import { openSettings, applyTextSize } from './settings.js?v=1';
 import { openPreflight } from './preflight.js?v=1';
+import { screenInstance } from './logic.js?v=1';
 import { mountHome, mountLocalSetup, mountConnecting } from './screens/home.js?v=1';
 import { mountJoin } from './screens/join.js?v=1';
 import { mountLobby } from './screens/lobby.js?v=1';
@@ -274,15 +277,15 @@ export async function startShell(app, root, opts = {}) {
   let current = null;
   let queued = false;
 
-  function mount(key) {
+  function mount(key, inst) {
     try {
       const ctl = MOUNT[key](sh);
-      current = { key, ctl };
+      current = { key, inst, ctl };
       host.replaceChildren(ctl.el);
       window.scrollTo(0, 0);
     } catch (err) {
       console.error(`[shell] cannot mount ${key}`, err);
-      current = { key, ctl: { el: errorCard(`${key} 畫面出咗事`, err), update() {}, destroy() {} } };
+      current = { key, inst, ctl: { el: errorCard(`${key} 畫面出咗事`, err), update() {}, destroy() {} } };
       host.replaceChildren(current.ctl.el);
     }
   }
@@ -290,7 +293,9 @@ export async function startShell(app, root, opts = {}) {
   function render() {
     const st = app.state;
     const key = screenKey(st);
-    if (!current || current.key !== key) {
+    // the play screen is one per game: 🔁 重新開始 (a new room.gameNo, still playing) mounts a fresh one (cameFrom 'play')
+    const inst = screenInstance(key, st.room);
+    if (!current || current.inst !== inst) {
       try { current?.ctl.destroy(); } catch (err) { console.error(err); }
       soundButtons.clear();   // the old screen's buttons die with it
       sh.timer.forgetScreen();
@@ -299,7 +304,7 @@ export async function startShell(app, root, opts = {}) {
       // leaving the room altogether: no clock may keep ringing or covering the screen
       if (!st.mode) sh.timer.reset();
       sh.cameFrom = current?.key ?? null;
-      mount(key);
+      mount(key, inst);
     }
     try { current.ctl.update(st); } catch (err) { console.error(`[shell] ${key}.update failed`, err); }
     chrome(st);

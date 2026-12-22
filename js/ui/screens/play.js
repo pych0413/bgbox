@@ -8,9 +8,12 @@
 //    that lives on this device, or the player switched seats by hand)
 //  - when to go dark and silent (that seat's view.night → logic.nightChrome: between its own steps in 語音 /
 //    讀稿; in 靜音 (D1) the same readable dim on every phone all night, the awake seat included)
-//  - host-only extras: pause / next / narration mode / auto-act for a stalled seat / 💤 mark a seat absent (D4)
-//  - every risky host tap (⏭ 跳過呢步 while somebody would be cut off, 🗑️ 呢輪作廢, 🚪 離開) is the in-page
+//  - host-only extras: pause / next / narration mode / auto-act for a stalled seat / 💤 mark a seat absent (D4) /
+//    🔁 重新開始 and 🏠 結束遊戲，返大廳 (their own section at the foot of the host block in ⋯; real play)
+//  - every risky host tap (⏭ 跳過呢步 while somebody would be cut off, 🗑️ 呢輪作廢, 🔁 / 🏠, 🚪 離開) is the in-page
 //    arm-then-confirm (sh.confirm, playtest #3/#13): never a native dialog on the phone that is the server
+//  - one play screen per game: after 🔁 the shell mounts a fresh one (room view `gameNo`), so no gate, sheet or seat
+//    of the last deal survives — on every phone, the one-phone table included
 //  - 「輪到你」 only for a real turn (logic.turnBadge, #14); `view.recent` folds under the game UI (#10)
 //  - one phone in the middle (DESIGN §7.1): on a shared phone (2+ seats) the phone either lies in the middle
 //    (activeSeat null → the public table view, api.me null) or one seat holds it; which gate opens when
@@ -32,7 +35,7 @@ import { HintSheet } from '../hints.js?v=1';
 import { textSize, setTextSize } from '../settings.js?v=1';
 import {
   turnBadge, skipNeedsConfirm, SKIP_CONFIRM, nightChrome, focusSig, walkOrder, gateSubtitle, narrationChoices,
-  openStepChip, tableConfirmText,
+  openStepChip, tableConfirmText, RESTART_CONFIRM, END_GAME_CONFIRM, gameEndToast,
 } from '../logic.js?v=1';
 
 const NO_VOID = '呢個遊戲唔支援呢輪作廢';
@@ -245,6 +248,34 @@ export function mountPlay(sh) {
     try { ok = app.hostCtl?.voidRound?.() === true; } catch (err) { console.error(err); }
     // (no narrator.cancel() here: the app already stopped the old line and may be saying the new one)
     toast(ok ? '🗑️ 呢輪作廢咗，重新嚟過' : (voidCheck()?.message || NO_VOID), 2600);
+    return true;
+  }
+
+  // ---------- 🔁 重新開始 / 🏠 結束遊戲 (real play: 「可以有重開/退出遊戲功能」) ----------
+  /**
+   * 🔁 — the same game, settings and table, a fresh deal; this one scores nothing. Two taps on `node` (sh.confirm).
+   * Returns false while it is only armed. Also while paused: a stuck game is exactly when it is wanted. The shell
+   * then mounts a fresh play screen (room view `gameNo`); a table that no longer fits lands in the lobby, and the
+   * toast says why. Every other phone gets the room's own notice.
+   */
+  function restartGame(node = null, onDisarm = null) {
+    if (!app.state.isHost) return true;
+    if (!sh.confirm(RESTART_CONFIRM, node, { key: 'restart-game', onDisarm })) return false;
+    narrator.cancel();      // before: the restart itself may start the new game's first line
+    let res = null;
+    try { res = app.hostCtl?.restart?.() ?? null; } catch (err) { console.error(err); }
+    toast(gameEndToast('restart', res), 2600);
+    return true;
+  }
+
+  /** 🏠 — the game stops where it is, nothing scored, everybody back to the lobby. Two taps on `node`. */
+  function endGame(node = null, onDisarm = null) {
+    if (!app.state.isHost) return true;
+    if (!sh.confirm(END_GAME_CONFIRM, node, { key: 'end-game', onDisarm })) return false;
+    narrator.cancel();
+    let res = null;
+    try { res = app.hostCtl?.endGame?.() ?? null; } catch (err) { console.error(err); }
+    toast(gameEndToast('end', res), 2200);
     return true;
   }
 
@@ -964,6 +995,11 @@ export function mountPlay(sh) {
           list.push(menuBtnRow(`💤 當 ${who} 缺席`, (e) => { if (markAbsent(s.pid, e.currentTarget, refreshSoon)) closeMenu(); }));
         }
       }
+
+      // 🔁 / 🏠 (real play): their own small section at the foot of the host block — easy to find, two taps each
+      list.push(el('div', { class: 'sec', text: '呢局遊戲' }));
+      list.push(menuBtnRow('🔁 重新開始', (e) => { if (restartGame(e.currentTarget, refreshSoon)) closeMenu(); }, 'game-restart'));
+      list.push(menuBtnRow('🏠 結束遊戲，返大廳', (e) => { if (endGame(e.currentTarget, refreshSoon)) closeMenu(); }, 'game-end'));
     }
 
     if (st.isHost && st.mode !== 'local') list.push(...connectedRows(st));
@@ -1167,7 +1203,8 @@ export function mountPlay(sh) {
   }
 
   // ---------- first paint sound ----------
-  if (sh.cameFrom === 'lobby' || sh.cameFrom === 'results') sfx('start');
+  // (from 'play': 🔁 重新開始 mounted this screen afresh — a new deal starts too)
+  if (sh.cameFrom === 'lobby' || sh.cameFrom === 'results' || sh.cameFrom === 'play') sfx('start');
 
   return {
     el: root,

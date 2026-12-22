@@ -253,6 +253,12 @@ game). Host-only `idle` — connected seats the table has waited on for stallMs 
   winner. `result.spectators: [pid]` names seats that did not play (a human moderator): they get no
   `played` / `wins` / `points` for that game. `result.carry` is stored per game id for the next game of the
   same kind (`engine.setup({ carry })`) and is never part of `lastResult`.
+- **Restart / end mid-game (real play).** The host's ⋯ ends with 🔁 重新開始 · 🏠 結束遊戲，返大廳 (two taps each).
+  `room.restart()` deals the same game, settings and table again (a table that no longer fits lands in the lobby:
+  `{ ok: false, lobby: true }`); `room.toLobby()` ends it. The game just stops: nothing scored, no history line, its
+  timers, the table timer and the clock hold gone. A new room-view `gameNo` while `playing` makes every phone drop the
+  old deal and the shell mount a fresh play screen; guests get a `notice` toast (房主重新開始咗 / 房主結束咗遊戲; a
+  phone that was away gets it from its next welcome), and a remote `act` older than the new game's first views is refused.
 - **Late join.** Lobby: normal. Mid-game: spectator (table view) until the next game.
 - **Disconnect.** The seat is kept. If the engine is *blocked on that seat* (`engine.blocking`, §4) for longer
   than `stallMs` (config, default 45 s; the clock restarts whenever the game state changes), the host sees
@@ -749,6 +755,7 @@ app.state = {
                                                       // a single-seat phone always has its seat
   room: {
     phase: 'lobby' | 'playing' | 'results',
+    gameNo: 0,                       // games begun in this room; a new one while still playing = 🔁 restart (§5)
     players: [{ id, name, seat, color, connected, deviceId, isHost, spectator,
                 offlineSince, keep, dropAt }],             // seat order, spectators last
     gameId: 'spyfall' | null, config: {}, configSummary: [''], configValid: { ok, message, warnings },
@@ -838,6 +845,7 @@ app.results.toLobby()
 
 // host controls — all return booleans, false when not the host (or not playing)
 app.hostCtl.pause(); app.hostCtl.resume(); app.hostCtl.next(); app.hostCtl.autoAct(pid)
+app.hostCtl.restart() / endGame() → { ok, message, lobby? }   // 🔁 / 🏠 mid-game (§5): speech stops first; not booleans
 app.hostCtl.voidRound()            // dispatches '@void-round' (§4): true iff the engine changed state; false if it
                                    // does not support it, the game is paused, or it is not playing — the UI toasts
                                    // engine.canVoid's message, else 「呢個遊戲唔支援呢輪作廢」
@@ -1159,6 +1167,7 @@ room.selectGame(id) → Promise<{ ok, message }>        // loads module + banks,
 room.setConfig(cfg) · moveSeat(pid, index) · setColor(deviceId, pid, color) · addSeat(deviceId, name) · removeSeat(deviceId, pid)
 room.kick(pid) · keepSeat(pid, keep) · applySavedOrder() · approveClaim(pid) · rejectClaim(pid)
 room.start() → { ok, message, warnings? }  ·  room.again()  ·  room.toLobby()   // toLobby also aborts a running game (nothing scored)
+room.restart() → { ok, message, lobby? }    // 🔁 mid-game (= again() on the results); room.gameNo; guests get a `notice` (§5)
 room.act(deviceId, pid, action) → bool          // the seat's own device only; '@…' types and > 8 KB refused; `seats` keeps
                                                 // only that device's own playing seats, `table` becomes a boolean (§7.1)
 room.ink(deviceId, pid, payload) → bool
